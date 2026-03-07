@@ -5,6 +5,7 @@
 
 const { v4: uuidv4 } = require("uuid");
 const ScheduledMeeting = require("../models/scheduledMeeting");
+const { sendInvitationEmail } = require("../services/emailService");
 
 // POST /api/schedule — create a new scheduled meeting
 const scheduleMeeting = async (req, res) => {
@@ -31,6 +32,11 @@ const scheduleMeeting = async (req, res) => {
             status: "scheduled",
             reminderSent: false,
         });
+
+        // Send invitation email immediately (non-blocking)
+        sendInvitationEmail(meeting).catch((err) =>
+            console.error("[Email] Invitation failed:", err.message)
+        );
 
         res.status(201).json(meeting);
     } catch (error) {
