@@ -143,4 +143,14 @@ io.on("connection", (socket) => {
 const PORT = process.env.PORT || 5000;
 httpServer.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
+
+  // Self-ping every 14 minutes to prevent Render free tier from sleeping
+  if (process.env.NODE_ENV === "production" && process.env.RENDER_EXTERNAL_URL) {
+    const https = require("https");
+    setInterval(() => {
+      https.get(process.env.RENDER_EXTERNAL_URL, (res) => {
+        console.log(`[Keep-alive] ping → ${res.statusCode}`);
+      }).on("error", (e) => console.warn("[Keep-alive] ping failed:", e.message));
+    }, 14 * 60 * 1000);
+  }
 });
