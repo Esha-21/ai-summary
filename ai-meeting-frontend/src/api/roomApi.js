@@ -9,7 +9,7 @@
 //   multer on the backend then parses them out of the multipart body.
 // ──────────────────────────────────────────────────────────────────────────────
 
-const API_BASE = "http://localhost:5000/api";
+const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
 
 /**
  * Upload the combined audio Blob to the backend for transcription + summary.
