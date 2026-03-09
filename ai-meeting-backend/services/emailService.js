@@ -1,26 +1,19 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // services/emailService.js
-// Shared nodemailer transporter + professional email templates
+// SendGrid HTTPS API + professional email templates
+// (Render free tier blocks outbound SMTP; SendGrid uses HTTPS instead)
 // ─────────────────────────────────────────────────────────────────────────────
 
-const nodemailer = require("nodemailer");
+const sgMail = require("@sendgrid/mail");
 
-// ── Transporter ───────────────────────────────────────────────────────────────
-const createTransporter = () => {
-    if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
-        console.warn("[Email] EMAIL_USER or EMAIL_PASS not set — emails disabled");
-        return null;
+// ── Init SendGrid ─────────────────────────────────────────────────────────────
+const initSendGrid = () => {
+    if (!process.env.SENDGRID_API_KEY) {
+        console.warn("[Email] SENDGRID_API_KEY not set — emails disabled");
+        return false;
     }
-    return nodemailer.createTransport({
-        host: "smtp.gmail.com",
-        port: 587,
-        secure: false,
-        family: 4, // force IPv4 — Render free tier blocks IPv6 SMTP
-        auth: {
-            user: process.env.EMAIL_USER,
-            pass: process.env.EMAIL_PASS,
-        },
-    });
+    sgMail.setApiKey(process.env.SENDGRID_API_KEY);
+    return true;
 };
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
@@ -328,12 +321,12 @@ const buildReminderEmail = (meeting) => {
 // ── Send helpers ──────────────────────────────────────────────────────────────
 const sendInvitationEmail = async (meeting) => {
     if (!meeting.invitedEmails || meeting.invitedEmails.length === 0) return;
-    const transporter = createTransporter();
-    if (!transporter) return;
+    if (!initSendGrid()) return;
 
-    await transporter.sendMail({
-        from: `"MeetAI" <${process.env.EMAIL_USER}>`,
-        to: meeting.invitedEmails.join(", "),
+    const fromEmail = process.env.SENDGRID_FROM_EMAIL || process.env.EMAIL_USER;
+    await sgMail.send({
+        from: { name: "MeetAI", email: fromEmail },
+        to: meeting.invitedEmails,
         subject: `📅 Meeting Invitation: "${meeting.title}" — MeetAI`,
         html: buildInvitationEmail(meeting),
     });
@@ -342,12 +335,12 @@ const sendInvitationEmail = async (meeting) => {
 
 const sendReminderEmail = async (meeting) => {
     if (!meeting.invitedEmails || meeting.invitedEmails.length === 0) return;
-    const transporter = createTransporter();
-    if (!transporter) return;
+    if (!initSendGrid()) return;
 
-    await transporter.sendMail({
-        from: `"MeetAI" <${process.env.EMAIL_USER}>`,
-        to: meeting.invitedEmails.join(", "),
+    const fromEmail = process.env.SENDGRID_FROM_EMAIL || process.env.EMAIL_USER;
+    await sgMail.send({
+        from: { name: "MeetAI", email: fromEmail },
+        to: meeting.invitedEmails,
         subject: `⏰ Reminder: "${meeting.title}" starts in 10 minutes — MeetAI`,
         html: buildReminderEmail(meeting),
     });
