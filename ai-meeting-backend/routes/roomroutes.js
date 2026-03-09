@@ -16,7 +16,7 @@ const express = require("express");
 const router = express.Router();
 const multer = require("multer");
 const path = require("path");
-const { endRoom } = require("../controllers/roomcontroller");
+const { endRoom, joinRoom, getRoomParticipants } = require("../controllers/roomcontroller");
 
 // ── Multer: disk storage ──────────────────────────────────────────────────────
 const storage = multer.diskStorage({
@@ -53,5 +53,11 @@ const upload = multer({
 
 // POST /api/room/end
 router.post("/end", upload.single("audio"), endRoom);
+
+// POST /api/room/join — record participant joining (must be before /:roomId)
+router.post("/join", joinRoom);
+
+// GET /api/room/:roomId/participants
+router.get("/:roomId/participants", getRoomParticipants);
 
 module.exports = router;

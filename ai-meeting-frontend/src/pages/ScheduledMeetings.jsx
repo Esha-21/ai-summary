@@ -167,7 +167,7 @@ const ScheduledMeetings = () => {
                                         <div style={{ display: "flex", gap: 6 }}>
                                             {meeting.status !== "completed" && (
                                                 <Link
-                                                    to={`/room/${meeting.roomId}`}
+                                                    to={`/join/${meeting.roomId}`}
                                                     className="btn-sm btn-sm-primary"
                                                 >
                                                     <Icon path={PATHS.video} size={11} />

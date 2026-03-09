@@ -263,7 +263,7 @@ const Dashboard = () => {
                     </span>
                   </td>
                   <td>
-                    <Link to={`/room/${m.roomId}`} className="btn-sm btn-sm-primary">
+                    <Link to={`/join/${m.roomId}`} className="btn-sm btn-sm-primary">
                       Join →
                     </Link>
                   </td>

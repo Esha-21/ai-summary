@@ -41,7 +41,7 @@ const baseStyles = `
 // ── Template: Meeting Invitation ──────────────────────────────────────────────
 const buildInvitationEmail = (meeting) => {
     const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
-    const joinLink = `${frontendUrl}/room/${meeting.roomId}`;
+    const joinLink = `${frontendUrl}/join/${meeting.roomId}`;
     const formattedTime = formatIST(meeting.scheduledAt);
 
     return `
@@ -198,7 +198,7 @@ const buildInvitationEmail = (meeting) => {
 // ── Template: 10-Minute Reminder ──────────────────────────────────────────────
 const buildReminderEmail = (meeting) => {
     const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
-    const joinLink = `${frontendUrl}/room/${meeting.roomId}`;
+    const joinLink = `${frontendUrl}/join/${meeting.roomId}`;
     const formattedTime = formatIST(meeting.scheduledAt);
 
     return `

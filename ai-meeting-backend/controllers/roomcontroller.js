@@ -19,6 +19,7 @@ const fs = require("fs");
 const path = require("path");
 const Meeting = require("../models/meeting");
 const Task = require("../models/task");
+const Participant = require("../models/participant");
 const {
     transcribeAudio,
     generateRoomSummary,
@@ -113,4 +114,33 @@ const endRoom = async (req, res) => {
     }
 };
 
-module.exports = { endRoom };
+// POST /api/room/join — record a participant joining a room
+const joinRoom = async (req, res) => {
+    try {
+        const { roomId, name, email } = req.body;
+        if (!roomId || !name || !email) {
+            return res.status(400).json({ message: "roomId, name, and email are required" });
+        }
+        const participant = await Participant.create({
+            roomId: roomId.trim(),
+            name: name.trim(),
+            email: email.trim(),
+        });
+        res.status(201).json(participant);
+    } catch (error) {
+        console.error("[roomController] joinRoom error:", error.message);
+        res.status(500).json({ message: "Failed to record participant" });
+    }
+};
+
+// GET /api/room/:roomId/participants — list all participants for a room
+const getRoomParticipants = async (req, res) => {
+    try {
+        const participants = await Participant.find({ roomId: req.params.roomId }).sort({ joinedAt: 1 });
+        res.json(participants);
+    } catch (error) {
+        res.status(500).json({ message: "Failed to fetch participants" });
+    }
+};
+
+module.exports = { endRoom, joinRoom, getRoomParticipants };

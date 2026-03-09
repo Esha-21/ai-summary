@@ -1,19 +1,11 @@
-import Topbar from "./components/Topbar";
 import AppRoutes from "./routes/AppRoutes";
+import { AuthProvider } from "./context/AuthContext";
 
 function App() {
   return (
-    <div className="layout-wrapper">
-      {/* Background orbs */}
-      <div className="orb orb-1" />
-      <div className="orb orb-2" />
-
-      <Topbar />
-
-      <main className="main-content">
-        <AppRoutes />
-      </main>
-    </div>
+    <AuthProvider>
+      <AppRoutes />
+    </AuthProvider>
   );
 }
 
