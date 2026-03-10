@@ -34,6 +34,7 @@ export function useWebRTC(roomId) {
     const screenStream = useRef(null);
     const localVideoRef = useRef(null);
     const remoteVideoRef = useRef(null);
+    const iceCandidateQueue = useRef([]);  // queue candidates until remoteDescription is set
 
     // ── State ───────────────────────────────────────────────────────────────────
     const [status, setStatus] = useState("idle");
@@ -88,11 +89,15 @@ export function useWebRTC(roomId) {
         //  connection is fully established — both sides are live.
         pc.ontrack = (event) => {
             console.log("[WebRTC] remote track received:", event.track.kind);
-            if (remoteVideoRef.current && event.streams[0]) {
-                remoteVideoRef.current.srcObject = event.streams[0];
-
-                // Phase 5: store the remote stream reference for recording
+            if (event.streams[0]) {
                 remoteStream.current = event.streams[0];
+                if (remoteVideoRef.current) {
+                    remoteVideoRef.current.srcObject = event.streams[0];
+                    // Explicitly call play() to bypass browser autoplay restrictions
+                    remoteVideoRef.current.play().catch((e) =>
+                        console.warn("[WebRTC] remote video play() blocked:", e)
+                    );
+                }
             }
             setStatus("connected");
         };
@@ -164,8 +169,21 @@ export function useWebRTC(roomId) {
                 setStatus("waiting");
             });
 
+            // Helper: flush queued ICE candidates after remoteDescription is set
+            const flushIceCandidates = async () => {
+                for (const c of iceCandidateQueue.current) {
+                    try {
+                        await pcRef.current.addIceCandidate(new RTCIceCandidate(c));
+                    } catch (err) {
+                        console.warn("[WebRTC] addIceCandidate (queued) error:", err);
+                    }
+                }
+                iceCandidateQueue.current = [];
+            };
+
             socket.on("user-joined", async () => {
                 console.log("[Socket] peer joined — creating offer");
+                iceCandidateQueue.current = [];
                 const pc = createPeerConnection();
                 pcRef.current = pc;
 
@@ -177,10 +195,12 @@ export function useWebRTC(roomId) {
 
             socket.on("offer", async ({ offer }) => {
                 console.log("[WebRTC] offer received — creating answer");
+                iceCandidateQueue.current = [];
                 const pc = createPeerConnection();
                 pcRef.current = pc;
 
                 await pc.setRemoteDescription(new RTCSessionDescription(offer));
+                await flushIceCandidates();
                 const answer = await pc.createAnswer();
                 await pc.setLocalDescription(answer);
                 socket.emit("answer", { roomId, answer });
@@ -192,13 +212,18 @@ export function useWebRTC(roomId) {
                 await pcRef.current.setRemoteDescription(
                     new RTCSessionDescription(answer)
                 );
+                await flushIceCandidates();
             });
 
             socket.on("ice-candidate", async ({ candidate }) => {
+                if (!candidate) return;
+                // If remoteDescription is not set yet, queue for later
+                if (!pcRef.current || !pcRef.current.remoteDescription) {
+                    iceCandidateQueue.current.push(candidate);
+                    return;
+                }
                 try {
-                    if (pcRef.current && candidate) {
-                        await pcRef.current.addIceCandidate(new RTCIceCandidate(candidate));
-                    }
+                    await pcRef.current.addIceCandidate(new RTCIceCandidate(candidate));
                 } catch (err) {
                     console.warn("[WebRTC] addIceCandidate error:", err);
                 }

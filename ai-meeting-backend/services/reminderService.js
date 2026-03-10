@@ -10,12 +10,13 @@ const { sendReminderEmail } = require("./emailService");
 const sendReminders = async () => {
     try {
         const now = new Date();
-        const windowEnd = new Date(now.getTime() + 10 * 60 * 1000);
+        const windowStart = new Date(now.getTime() + 9 * 60 * 1000);
+        const windowEnd = new Date(now.getTime() + 11 * 60 * 1000);
 
         const meetings = await ScheduledMeeting.find({
             status: "scheduled",
             reminderSent: false,
-            scheduledAt: { $gte: now, $lte: windowEnd },
+            scheduledAt: { $gte: windowStart, $lte: windowEnd },
         });
 
         if (meetings.length === 0) return;

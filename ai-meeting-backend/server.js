@@ -83,6 +83,9 @@ io.on("connection", (socket) => {
   //                 member, notify them that a second user arrived.
   socket.on("join-room", ({ roomId, userId }) => {
     socket.join(roomId);
+    // Track which rooms this socket has joined so disconnect can notify the right room
+    socket.data.joinedRooms = socket.data.joinedRooms || new Set();
+    socket.data.joinedRooms.add(roomId);
     console.log(`[Socket.io] ${userId} joined room ${roomId}`);
 
     // Broadcast to everyone ELSE in this room (i.e. the first user, if present)
@@ -133,9 +136,11 @@ io.on("connection", (socket) => {
   //  We tell every room this socket was in that this user left.
   socket.on("disconnect", () => {
     console.log(`[Socket.io] disconnected: ${socket.id}`);
-    // socket.rooms is already cleaned up at this point in socket.io v4,
-    // so we broadcast globally; the client filters by roomId.
-    socket.broadcast.emit("user-disconnected", { socketId: socket.id });
+    // Notify only the rooms this socket was in (not every socket globally)
+    const rooms = socket.data.joinedRooms || new Set();
+    rooms.forEach((roomId) => {
+      socket.to(roomId).emit("user-disconnected", { socketId: socket.id });
+    });
   });
 });
 
