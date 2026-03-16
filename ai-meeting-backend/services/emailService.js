@@ -56,7 +56,7 @@ const buildInvitationEmail = (meeting) => {
               <span style="color:#ffffff;font-size:22px;font-weight:800;letter-spacing:-0.5px;">Meet<span style="color:#a5f3fc;">AI</span></span>
             </div>
             <h1 style="color:#ffffff;margin:0;font-size:26px;font-weight:700;letter-spacing:-0.3px;">
-              📅 You're Invited to a Meeting
+               You're Invited to a Meeting
             </h1>
             <p style="color:rgba(255,255,255,0.8);margin:10px 0 0;font-size:15px;">
               A new meeting has been scheduled for you
@@ -162,7 +162,7 @@ const buildInvitationEmail = (meeting) => {
                 <td style="padding:16px 20px;">
                   <p style="margin:0;font-size:14px;color:#78350f;line-height:1.6;">
                     <strong>⚠️ Please note:</strong> Kindly join the meeting a few minutes before the scheduled time to avoid any technical delays.
-                    You will receive a reminder email <strong>10 minutes before</strong> the meeting starts.
+                    You will receive a reminder email <strong>5 minutes before</strong> the meeting starts.
                   </p>
                 </td>
               </tr>

@@ -26,7 +26,7 @@ const NAV_ITEMS = [
   { to: "/settings",  label: "Settings",     icon: PATHS.settings },
 ];
 
-const Sidebar = () => {
+const Sidebar = ({ isOpen = false, onClose }) => {
   const location = useLocation();
   const navigate = useNavigate();
   const { user, logout } = useAuth();
@@ -43,9 +43,9 @@ const Sidebar = () => {
 
   return (
     <>
-      <aside className="sidebar">
+      <aside className={`sidebar${isOpen ? " open" : ""}`}>
         {/* Brand */}
-        <Link to="/" className="sidebar-brand">
+        <Link to="/" className="sidebar-brand" onClick={onClose}>
           <div className="sidebar-logo">
             <Icon path={PATHS.video} size={16} />
           </div>
@@ -56,7 +56,10 @@ const Sidebar = () => {
         {/* New Meeting CTA */}
         <div style={{ padding: "14px 12px 10px" }}>
           <button
-            onClick={() => setModalOpen(true)}
+            onClick={() => {
+              setModalOpen(true);
+              onClose?.();
+            }}
             className="btn-primary"
             style={{ width: "100%", padding: "10px 14px", fontSize: "0.84rem", display: "flex", alignItems: "center", justifyContent: "center", gap: 7, borderRadius: 8 }}
           >
@@ -72,6 +75,7 @@ const Sidebar = () => {
             <Link
               key={to}
               to={to}
+              onClick={onClose}
               className={`nav-item${isActive(to, exact) ? " active" : ""}`}
             >
               <Icon path={icon} size={16} />

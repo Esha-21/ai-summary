@@ -1,4 +1,5 @@
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
+import { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import Sidebar from "../components/Sidebar";
 import Topbar from "../components/Topbar";
@@ -14,15 +15,25 @@ import JoinMeeting from "../pages/JoinMeeting";
 import Settings from "../pages/Settings";
 
 // Wraps authenticated pages in the sidebar + topbar layout
-const AppLayout = ({ children }) => (
-  <div className="app-layout">
-    <Sidebar />
-    <div className="layout-right">
-      <Topbar />
-      <main className="main-content">{children}</main>
+const AppLayout = ({ children }) => {
+  const location = useLocation();
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  useEffect(() => {
+    setSidebarOpen(false);
+  }, [location.pathname]);
+
+  return (
+    <div className={`app-layout${sidebarOpen ? " sidebar-open" : ""}`}>
+      <Sidebar isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
+      <div className="layout-right">
+        <Topbar onToggleSidebar={() => setSidebarOpen((open) => !open)} />
+        <main className="main-content">{children}</main>
+      </div>
+      {sidebarOpen && <button className="sidebar-backdrop" type="button" aria-label="Close menu" onClick={() => setSidebarOpen(false)} />}
     </div>
-  </div>
-);
+  );
+};
 
 // Redirects unauthenticated users to /login
 const ProtectedRoute = ({ children }) => {

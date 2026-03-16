@@ -72,10 +72,10 @@ const Dashboard = () => {
           <div className="shimmer" style={{ height: 32, width: 220, borderRadius: 8, marginBottom: 8 }} />
           <div className="shimmer" style={{ height: 16, width: 160, borderRadius: 6 }} />
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 16, marginBottom: 24 }}>
+        <div className="dashboard-stats-grid dashboard-stats-grid-primary" style={{ marginBottom: 24 }}>
           {[1,2,3,4,5].map(i => <div key={i} className="shimmer" style={{ height: 100, borderRadius: 12 }} />)}
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1.5fr", gap: 20 }}>
+        <div className="dashboard-chart-grid">
           <div className="shimmer" style={{ height: 300, borderRadius: 12 }} />
           <div className="shimmer" style={{ height: 300, borderRadius: 12 }} />
         </div>
@@ -129,7 +129,7 @@ const Dashboard = () => {
       </div>
 
       {/* Stats Row 1 */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 16, marginBottom: 16 }}>
+      <div className="dashboard-stats-grid dashboard-stats-grid-primary" style={{ marginBottom: 16 }}>
         <StatCard label="Total Meetings" value={stats.totalMeetings} icon={ICONS.meetings} iconClass="icon-bg-blue" trend="+12%" delay="delay-100" />
         <StatCard label="Total Tasks" value={stats.totalTasks} icon={ICONS.tasks} iconClass="icon-bg-purple" delay="delay-200" />
         <StatCard label="Completed" value={stats.completedTasks} icon={ICONS.check} iconClass="icon-bg-green" accent="#059669" delay="delay-300" />
@@ -138,7 +138,7 @@ const Dashboard = () => {
       </div>
 
       {/* Stats Row 2 */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 16, marginBottom: 20 }}>
+      <div className="dashboard-stats-grid dashboard-stats-grid-secondary" style={{ marginBottom: 20 }}>
         <StatCard label="Overdue Tasks" value={stats.overdueTasks} icon={ICONS.overdue} iconClass="icon-bg-red" accent="#DC2626" delay="delay-100" />
         <StatCard label="Meetings with Risks" value={stats.meetingsWithRisks} icon={ICONS.risk} iconClass="icon-bg-orange" delay="delay-200" />
         <StatCard label="AI Insights Generated" value={stats.totalInsights} icon={ICONS.insight} iconClass="icon-bg-purple" delay="delay-300" />
@@ -173,7 +173,7 @@ const Dashboard = () => {
             </h2>
             <span style={{ fontSize: "0.78rem", color: "var(--text-secondary)" }}>{totalSentiment} meetings analysed</span>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 12 }}>
+          <div className="dashboard-sentiment-grid">
             {Object.entries(SENTIMENT_MAP).map(([key, s]) => {
               const count = stats.sentiment?.[key.toLowerCase()] ?? 0;
               const pct = totalSentiment ? Math.round((count / totalSentiment) * 100) : 0;
@@ -196,7 +196,7 @@ const Dashboard = () => {
       )}
 
       {/* Charts */}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1.5fr", gap: 20, marginBottom: 20 }}>
+      <div className="dashboard-chart-grid" style={{ marginBottom: 20 }}>
         <div className="glass-card animate-fade-in-up delay-400" style={{ padding: "22px 20px" }}>
           <h2 style={{ fontFamily: "'Space Grotesk',sans-serif", fontWeight: 700, fontSize: "0.92rem", color: "var(--text-primary)", marginBottom: 16 }}>
             Task Status

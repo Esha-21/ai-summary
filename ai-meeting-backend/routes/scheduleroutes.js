@@ -10,12 +10,14 @@ const {
     scheduleMeeting,
     getScheduledMeetings,
     getUpcomingMeetings,
+    getNotifications,
     startMeeting,
     completeMeeting,
     deleteScheduledMeeting,
 } = require("../controllers/schedulecontroller");
 
 // IMPORTANT: specific routes (/upcoming) MUST be registered before /:id
+router.get("/notifications", getNotifications);
 router.get("/upcoming", getUpcomingMeetings);
 
 router.get("/", getScheduledMeetings);

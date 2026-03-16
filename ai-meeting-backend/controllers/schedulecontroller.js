@@ -5,6 +5,7 @@
 
 const { v4: uuidv4 } = require("uuid");
 const ScheduledMeeting = require("../models/scheduledMeeting");
+const Meeting = require("../models/meeting");
 const { sendInvitationEmail } = require("../services/emailService");
 
 // POST /api/schedule — create a new scheduled meeting
@@ -67,6 +68,67 @@ const getUpcomingMeetings = async (req, res) => {
     }
 };
 
+// GET /api/schedule/notifications - combined reminder + summary notifications
+const getNotifications = async (req, res) => {
+    try {
+        const now = new Date();
+        const next24Hours = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+        const last7Days = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+
+        const [upcomingMeetings, recentMeetings] = await Promise.all([
+            ScheduledMeeting.find({
+                status: { $in: ["scheduled", "ongoing"] },
+                scheduledAt: { $gte: now, $lte: next24Hours },
+            })
+                .sort({ scheduledAt: 1 })
+                .limit(6),
+            Meeting.find({
+                createdAt: { $gte: last7Days },
+            })
+                .sort({ createdAt: -1 })
+                .limit(6),
+        ]);
+
+        const scheduledNotifications = upcomingMeetings.map((meeting) => {
+            const minsUntil = Math.max(0, Math.round((new Date(meeting.scheduledAt) - now) / 60000));
+            const startsSoon = minsUntil <= 15;
+
+            return {
+                id: `scheduled-${meeting._id}`,
+                type: meeting.status === "ongoing" ? "live" : "scheduled",
+                color: meeting.status === "ongoing" ? "#10B981" : "#2D8CFF",
+                msg: meeting.status === "ongoing"
+                    ? `${meeting.title} is live now`
+                    : startsSoon
+                        ? `${meeting.title} starts in ${minsUntil} min`
+                        : `${meeting.title} is scheduled`,
+                time: new Date(meeting.scheduledAt).toISOString(),
+                to: "/scheduled",
+                createdAt: new Date(meeting.scheduledAt).toISOString(),
+            };
+        });
+
+        const summaryNotifications = recentMeetings.map((meeting) => ({
+            id: `summary-${meeting._id}`,
+            type: "summary",
+            color: "#10B981",
+            msg: `AI summary ready for ${meeting.title}`,
+            time: new Date(meeting.createdAt).toISOString(),
+            to: `/meetings/${meeting._id}`,
+            createdAt: new Date(meeting.createdAt).toISOString(),
+        }));
+
+        const notifications = [...scheduledNotifications, ...summaryNotifications]
+            .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+            .slice(0, 8);
+
+        res.json(notifications);
+    } catch (error) {
+        console.error("getNotifications error:", error);
+        res.status(500).json({ message: "Error fetching notifications" });
+    }
+};
+
 // PUT /api/schedule/:id/start — mark meeting as ongoing
 const startMeeting = async (req, res) => {
     try {
@@ -113,6 +175,7 @@ module.exports = {
     scheduleMeeting,
     getScheduledMeetings,
     getUpcomingMeetings,
+    getNotifications,
     startMeeting,
     completeMeeting,
     deleteScheduledMeeting,
