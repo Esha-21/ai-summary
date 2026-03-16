@@ -2,11 +2,14 @@
 // src/hooks/useWebRTC.js
 //
 // Custom hook owning ALL WebRTC + Socket.io logic.
+//
 // Phase 1 : video support
 // Phase 2 : screen sharing (track replacement)
 // Phase 3 : room-scoped chat via Socket.io
 // Phase 4 : emoji reactions via Socket.io
 // Phase 5 : audio recording + AI summary (meeting-end flow)
+// Phase 6 : participant names, dynamic roster, meeting timer, TURN support,
+//           mobile-adaptive getUserMedia, reconnecting state
 // ──────────────────────────────────────────────────────────────────────────────
 
 import { useEffect, useRef, useState, useCallback } from "react";
@@ -17,26 +20,82 @@ import { uploadRoomAudio } from "../api/roomApi";
 // ── Config ─────────────────────────────────────────────────────────────────────
 const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || "http://localhost:5000";
 
-const ICE_SERVERS = {
-    iceServers: [
+/**
+ * Build the ICE server list.
+ * Includes Google STUN servers always.
+ * Adds a TURN relay server if VITE_TURN_URL / VITE_TURN_USER / VITE_TURN_PASS
+ * are set in the frontend .env — required for connections across symmetric NAT
+ * (e.g. mobile hotspot, corporate firewall).
+ */
+function buildIceServers() {
+    const servers = [
         { urls: "stun:stun.l.google.com:19302" },
         { urls: "stun:stun1.l.google.com:19302" },
-    ],
-};
+        { urls: "stun:stun2.l.google.com:19302" },
+    ];
+
+    const turnUrl = import.meta.env.VITE_TURN_URL;
+    const turnUser = import.meta.env.VITE_TURN_USER;
+    const turnPass = import.meta.env.VITE_TURN_PASS;
+
+    if (turnUrl && turnUser && turnPass) {
+        servers.push({
+            urls: turnUrl,
+            username: turnUser,
+            credential: turnPass,
+        });
+        console.log("[WebRTC] TURN server configured:", turnUrl);
+    } else {
+        console.log("[WebRTC] No TURN server configured — STUN only. Set VITE_TURN_URL, VITE_TURN_USER, VITE_TURN_PASS for NAT traversal on mobile.");
+    }
+
+    return { iceServers: servers };
+}
+
+/**
+ * Detect mobile browsers to use adaptive camera constraints.
+ * On mobile: prefer front camera + lower resolution to avoid buffer stalls.
+ * On desktop: use higher ideal resolution for better video quality.
+ */
+function buildMediaConstraints() {
+    const isMobile = /Android|iPhone|iPad|iPod|webOS|BlackBerry|IEMobile|Opera Mini/i
+        .test(navigator.userAgent);
+
+    return {
+        audio: true,
+        video: isMobile
+            ? {
+                facingMode: "user",          // front camera on phones
+                width: { ideal: 640 },
+                height: { ideal: 360 },
+                frameRate: { ideal: 24 },
+            }
+            : {
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+                frameRate: { ideal: 30 },
+            },
+    };
+}
 
 // ──────────────────────────────────────────────────────────────────────────────
-export function useWebRTC(roomId) {
-    // ── Refs (stay stable across renders, no re-render on write) ───────────────
+/**
+ * @param {string} roomId         - Socket.io room identifier from the URL
+ * @param {string} participantName - Display name the local user entered on the join page
+ */
+export function useWebRTC(roomId, participantName = "You") {
+    // ── Refs (stable across renders, no re-render on write) ───────────────────
     const socketRef = useRef(null);
     const pcRef = useRef(null);
     const localStream = useRef(null);
-    const remoteStream = useRef(null);   // Phase 5: exposed so recorder can tap it
+    const remoteStream = useRef(null);   // Phase 5: expose so recorder can tap it
     const screenStream = useRef(null);
     const localVideoRef = useRef(null);
     const remoteVideoRef = useRef(null);
-    const iceCandidateQueue = useRef([]);  // queue candidates until remoteDescription is set
+    const iceCandidateQueue = useRef([]);    // queue candidates until remoteDescription is set
+    const timerRef = useRef(null);   // Phase 6: interval handle for meeting timer
 
-    // ── State ───────────────────────────────────────────────────────────────────
+    // ── State ─────────────────────────────────────────────────────────────────
     const [status, setStatus] = useState("idle");
     const [isMuted, setIsMuted] = useState(false);
     const [cameraOn, setCameraOn] = useState(true);
@@ -44,16 +103,28 @@ export function useWebRTC(roomId) {
     const [messages, setMessages] = useState([]);
     const [reactions, setReactions] = useState([]);
 
-    // ── Phase 5: meeting-end state ──────────────────────────────────────────────
+    // Phase 6: participant name of the remote peer + dynamic roster + timer
+    const [peerName, setPeerName] = useState("Peer");
+    const [participants, setParticipants] = useState([]); // [{ id, name }]
+    const [meetingTimer, setMeetingTimer] = useState(0);  // elapsed seconds
+
+    // Phase 5: meeting-end state
     const [isSummarizing, setIsSummarizing] = useState(false);
     const [summaryError, setSummaryError] = useState(null);
 
-    // ── Phase 5: recorder hook ──────────────────────────────────────────────────
+    // ── Phase 5: recorder hook ────────────────────────────────────────────────
     const { startRecording, stopRecording, getDuration, isRecording } =
         useMediaRecorder();
 
-    // ── Helper: display name ───────────────────────────────────────────────────
-    const myName = useRef("Me");
+    // ── Helper: display name used in chat sender field ───────────────────────
+    const myName = useRef(participantName || "Me");
+    // Keep in sync if prop changes (rare but safe)
+    useEffect(() => { myName.current = participantName || "Me"; }, [participantName]);
+
+    // ── Helper: participant email from sessionStorage ──────────────────────────
+    const myEmail = useRef(() => {
+        try { return JSON.parse(sessionStorage.getItem("meetai_participant"))?.email || ""; } catch { return ""; }
+    });
 
     // ── Helper: reaction bubble ────────────────────────────────────────────────
     const addReaction = useCallback((emoji) => {
@@ -64,14 +135,16 @@ export function useWebRTC(roomId) {
         }, 2000);
     }, []);
 
-    // ── Helper: create RTCPeerConnection ───────────────────────────────────────
+    // ── Helper: create RTCPeerConnection ──────────────────────────────────────
     const createPeerConnection = useCallback(() => {
-        const pc = new RTCPeerConnection(ICE_SERVERS);
+        const pc = new RTCPeerConnection(buildIceServers());
 
+        // Add all local tracks to the peer connection
         localStream.current.getTracks().forEach((track) => {
             pc.addTrack(track, localStream.current);
         });
 
+        // Send ICE candidates to the other peer via signaling server
         pc.onicecandidate = (event) => {
             if (event.candidate) {
                 socketRef.current.emit("ice-candidate", {
@@ -81,19 +154,24 @@ export function useWebRTC(roomId) {
             }
         };
 
-        // ── Phase 1 + Phase 5: capture remote stream ───────────────────────────
-        //
-        //  Phase 5 note: we save the remote MediaStream to remoteStream.current
-        //  so useMediaRecorder can tap its audio tracks for the mix.
-        //  We also auto-start recording here because this fires when the
-        //  connection is fully established — both sides are live.
+        // Phase 6: track ICE connection state changes for reconnecting indicator
+        pc.oniceconnectionstatechange = () => {
+            const s = pc.iceConnectionState;
+            console.log(`[WebRTC] ICE state: ${s}`);
+            if (s === "disconnected" || s === "failed") {
+                setStatus("disconnected");
+            } else if (s === "checking" || s === "new") {
+                setStatus("connecting");
+            }
+        };
+
+        // Handle incoming remote tracks (Phase 1 + Phase 5)
         pc.ontrack = (event) => {
             console.log("[WebRTC] remote track received:", event.track.kind);
             if (event.streams[0]) {
                 remoteStream.current = event.streams[0];
                 if (remoteVideoRef.current) {
                     remoteVideoRef.current.srcObject = event.streams[0];
-                    // Explicitly call play() to bypass browser autoplay restrictions
                     remoteVideoRef.current.play().catch((e) =>
                         console.warn("[WebRTC] remote video play() blocked:", e)
                     );
@@ -102,27 +180,12 @@ export function useWebRTC(roomId) {
             setStatus("connected");
         };
 
-        pc.oniceconnectionstatechange = () => {
-            console.log(`[WebRTC] ICE state: ${pc.iceConnectionState}`);
-            if (
-                pc.iceConnectionState === "disconnected" ||
-                pc.iceConnectionState === "failed"
-            ) {
-                setStatus("disconnected");
-            }
-        };
-
         return pc;
     }, [roomId]);
 
-    // ── Phase 5: auto-start recording once connected ───────────────────────────
-    //
-    //  We watch the `status` state.  When it transitions to "connected" and
-    //  we are not already recording, we kick off the recorder.
-    //  Using useEffect (not useCallback) so it reacts to the status change.
+    // ── Phase 5: auto-start recording once connected ──────────────────────────
     useEffect(() => {
         if (status === "connected" && !isRecording) {
-            // Small delay to let both audio tracks fully settle
             const timer = setTimeout(() => {
                 startRecording(localStream.current, remoteStream.current);
             }, 500);
@@ -131,7 +194,27 @@ export function useWebRTC(roomId) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [status]);
 
-    // ── Main effect: socket + WebRTC init ──────────────────────────────────────
+    // ── Phase 6: meeting timer — counts up from 0 when connected ──────────────
+    useEffect(() => {
+        if (status === "connected") {
+            // Reset and start the interval
+            setMeetingTimer(0);
+            timerRef.current = setInterval(() => {
+                setMeetingTimer((prev) => prev + 1);
+            }, 1000);
+        } else {
+            // Stop the timer when disconnected / idle
+            if (timerRef.current) {
+                clearInterval(timerRef.current);
+                timerRef.current = null;
+            }
+        }
+        return () => {
+            if (timerRef.current) clearInterval(timerRef.current);
+        };
+    }, [status]);
+
+    // ── Main effect: socket + WebRTC init ─────────────────────────────────────
     useEffect(() => {
         if (!roomId) return;
 
@@ -140,12 +223,12 @@ export function useWebRTC(roomId) {
         async function init() {
             setStatus("connecting");
 
+            // Request camera + microphone with mobile-adaptive constraints
             try {
-                const stream = await navigator.mediaDevices.getUserMedia({
-                    audio: true,
-                    video: true,
-                });
-                if (cancelled) return;
+                const stream = await navigator.mediaDevices.getUserMedia(
+                    buildMediaConstraints()
+                );
+                if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
                 localStream.current = stream;
 
                 if (localVideoRef.current) {
@@ -164,8 +247,20 @@ export function useWebRTC(roomId) {
 
             socket.on("connect", () => {
                 console.log(`[Socket] connected as ${socket.id}`);
-                myName.current = socket.id.slice(0, 6);
-                socket.emit("join-room", { roomId, userId: socket.id });
+
+                // Retrieve email from sessionStorage (stored during join flow)
+                let email = "";
+                try {
+                    email = JSON.parse(sessionStorage.getItem("meetai_participant"))?.email || "";
+                } catch { /* ignore */ }
+
+                // Join the room with display name + email so server can build the roster
+                socket.emit("join-room", {
+                    roomId,
+                    userId: socket.id,
+                    name: participantName,
+                    email,
+                });
                 setStatus("waiting");
             });
 
@@ -181,8 +276,12 @@ export function useWebRTC(roomId) {
                 iceCandidateQueue.current = [];
             };
 
-            socket.on("user-joined", async () => {
-                console.log("[Socket] peer joined — creating offer");
+            // ── user-joined: a new peer entered — we are the offerer ───────────────
+            // Phase 6: includes { userId, name } so we know who the peer is
+            socket.on("user-joined", async ({ name }) => {
+                console.log(`[Socket] peer joined — name: "${name}", creating offer`);
+                if (name) setPeerName(name);
+
                 iceCandidateQueue.current = [];
                 const pc = createPeerConnection();
                 pcRef.current = pc;
@@ -193,6 +292,7 @@ export function useWebRTC(roomId) {
                 console.log("[WebRTC] offer sent");
             });
 
+            // ── offer: we are the answerer ─────────────────────────────────────────
             socket.on("offer", async ({ offer }) => {
                 console.log("[WebRTC] offer received — creating answer");
                 iceCandidateQueue.current = [];
@@ -217,7 +317,6 @@ export function useWebRTC(roomId) {
 
             socket.on("ice-candidate", async ({ candidate }) => {
                 if (!candidate) return;
-                // If remoteDescription is not set yet, queue for later
                 if (!pcRef.current || !pcRef.current.remoteDescription) {
                     iceCandidateQueue.current.push(candidate);
                     return;
@@ -232,6 +331,7 @@ export function useWebRTC(roomId) {
             socket.on("user-disconnected", () => {
                 console.log("[Socket] peer disconnected");
                 setStatus("disconnected");
+                setPeerName("Peer"); // reset name on disconnect
                 if (pcRef.current) {
                     pcRef.current.close();
                     pcRef.current = null;
@@ -241,6 +341,14 @@ export function useWebRTC(roomId) {
                 }
             });
 
+            // ── Phase 6: participant-list — full roster from server ────────────────
+            // Sent on every join and disconnect so the panel stays in sync.
+            socket.on("participant-list", ({ participants: list }) => {
+                console.log("[Socket] participant-list:", list.map((p) => p.name).join(", "));
+                setParticipants(list);
+            });
+
+            // ── Phase 3: chat ──────────────────────────────────────────────────────
             socket.on("chat-message", ({ sender, text, timestamp }) => {
                 setMessages((prev) => [
                     ...prev,
@@ -248,6 +356,7 @@ export function useWebRTC(roomId) {
                 ]);
             });
 
+            // ── Phase 4: reactions ─────────────────────────────────────────────────
             socket.on("reaction", ({ emoji }) => {
                 addReaction(emoji);
             });
@@ -261,8 +370,9 @@ export function useWebRTC(roomId) {
             screenStream.current?.getTracks().forEach((t) => t.stop());
             pcRef.current?.close();
             socketRef.current?.disconnect();
+            if (timerRef.current) clearInterval(timerRef.current);
         };
-    }, [roomId, createPeerConnection, addReaction]);
+    }, [roomId, createPeerConnection, addReaction, participantName]);
 
     // ── Mute / Unmute ──────────────────────────────────────────────────────────
     const toggleMute = useCallback(() => {
@@ -290,9 +400,7 @@ export function useWebRTC(roomId) {
 
         if (!isSharing) {
             try {
-                const screen = await navigator.mediaDevices.getDisplayMedia({
-                    video: true,
-                });
+                const screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
                 screenStream.current = screen;
                 const screenTrack = screen.getVideoTracks()[0];
 
@@ -309,9 +417,7 @@ export function useWebRTC(roomId) {
                     localVideoRef.current.srcObject = combined;
                 }
 
-                screenTrack.onended = () => {
-                    stopSharing();
-                };
+                screenTrack.onended = () => stopSharing();
 
                 setIsSharing(true);
                 console.log("[WebRTC] screen sharing started");
@@ -346,10 +452,7 @@ export function useWebRTC(roomId) {
         const msg = {
             sender: myName.current,
             text: text.trim(),
-            timestamp: new Date().toLocaleTimeString([], {
-                hour: "2-digit",
-                minute: "2-digit",
-            }),
+            timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
         };
         socketRef.current.emit("chat-message", { roomId, message: msg });
         setMessages((prev) => [
@@ -364,50 +467,41 @@ export function useWebRTC(roomId) {
         socketRef.current?.emit("reaction", { roomId, emoji });
     }, [roomId, addReaction]);
 
-    // ── Phase 5: Leave (quick exit without summary) ───────────────────────────
+    // ── Phase 5: Leave (quick exit without summary) ────────────────────────────
     const leaveRoom = useCallback(() => {
         localStream.current?.getTracks().forEach((t) => t.stop());
         screenStream.current?.getTracks().forEach((t) => t.stop());
         pcRef.current?.close();
         socketRef.current?.disconnect();
+        if (timerRef.current) clearInterval(timerRef.current);
         setStatus("idle");
     }, []);
 
     // ── Phase 5: End Meeting (stop recording → upload → get meetingId) ─────────
     //
-    // Interview explanation of the flow:
-    //   1. stopRecording() calls MediaRecorder.stop() and waits for the
-    //      onstop event, which fires after all buffered chunks are flushed.
-    //      It returns a Blob containing the full audio recording.
-    //   2. We immediately call leaveRoom() to stop all media tracks and
-    //      disconnect the socket — the call is over from the user's perspective.
-    //   3. uploadRoomAudio() wraps the Blob + metadata in a FormData and POSTs
-    //      it to POST /api/room/end.  The server transcribes with Whisper,
-    //      summarises with Groq, and returns a meetingId.
-    //   4. The caller (MeetingRoom.jsx) receives the meetingId and navigates.
-    //
-    // @returns {Promise<string>} meetingId
+    //  Flow:
+    //   1. getDuration() → capture recording length before stopping
+    //   2. stopRecording() → MediaRecorder.stop() → returns Blob
+    //   3. leaveRoom() → tear down call (media + socket)
+    //   4. uploadRoomAudio() → POST /api/room/end → Whisper transcription + Groq summary
+    //   5. Returns meetingId so MeetingRoom navigates to the details page
     //
     const endMeeting = useCallback(async () => {
         setSummaryError(null);
         setIsSummarizing(true);
 
         try {
-            // 1. Capture the duration BEFORE stopping
             const duration = getDuration();
-
-            // 2. Stop recording and get the audio Blob
             const audioBlob = await stopRecording();
+
             if (!audioBlob || audioBlob.size === 0) {
                 throw new Error("Recording produced an empty audio file. Is your microphone working?");
             }
 
-            console.log(`[useWebRTC] endMeeting — blob size: ${audioBlob.size} bytes, duration: ${duration}s`);
+            console.log(`[useWebRTC] endMeeting — blob: ${audioBlob.size} bytes, duration: ${duration}s`);
 
-            // 3. Tear down the call (graceful cleanup before upload)
             leaveRoom();
 
-            // 4. Upload to backend and get meetingId
             const { meetingId } = await uploadRoomAudio(audioBlob, roomId, duration, 2);
             console.log(`[useWebRTC] summary saved as meeting ${meetingId}`);
 
@@ -416,7 +510,7 @@ export function useWebRTC(roomId) {
             console.error("[useWebRTC] endMeeting failed:", err);
             setSummaryError(err.message || "Failed to generate meeting summary.");
             setIsSummarizing(false);
-            throw err; // let MeetingRoom handle navigation
+            throw err;
         }
     }, [roomId, getDuration, stopRecording, leaveRoom]);
 
@@ -446,6 +540,11 @@ export function useWebRTC(roomId) {
         isSummarizing,
         summaryError,
         endMeeting,
+
+        // Phase 6 – participant names, roster, timer
+        peerName,
+        participants,
+        meetingTimer,
 
         // Shared
         status,

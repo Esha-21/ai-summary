@@ -61,35 +61,67 @@ app.get("/", (req, res) => res.send("AI Meeting Backend Running..."));
 const errorHandler = require("./middleware/errormiddleware");
 app.use(errorHandler);
 
-// ── 6. Socket.io Signaling Logic ───────────────────────────────────────────────
+// ── 6. Socket.io Signaling Logic ───────────────────────────────────────────
 //
-//  The server acts as a post-office: it never looks inside messages, it just
-//  delivers them to the right peer.  All heavy lifting happens in the browsers.
+//  Participant tracking:
+//    roomParticipants: Map<roomId, Map<socketId, { id, name, email }>>
+//    Updated on every join and disconnect; full roster broadcast to all sockets.
+//
+//  TURN Server support:
+//    Set TURN_URL, TURN_USER, TURN_PASS in .env to enable TURN relay.
+//    The frontend reads VITE_TURN_URL, VITE_TURN_USER, VITE_TURN_PASS.
+//    Without TURN, connections over symmetric NAT / mobile data may fail.
 //
 //  Room lifecycle:
-//    User A joins → waits ("Waiting for peer…")
-//    User B joins → server tells A there is now a second user (user-joined)
-//    A creates an offer → server forwards it to B
-//    B creates an answer → server forwards it to A
+//    User A joins → registered in roster, waits ("Waiting for peer…")
+//    User B joins → server tells A about B (user-joined with name)
+//    A creates offer → server forwards it to B
+//    B creates answer → server forwards it to A
 //    Both sides exchange ICE candidates → server forwards each one
-//    Either side disconnects → server tells the remaining peer
+//    Either side disconnects → roster updated, remaining peers notified
+
+// In-memory store: roomId → Map(socketId → { id, name, email })
+const roomParticipants = new Map();
+
+/** Returns the participants list for a room as a plain array (safe, never undefined). */
+function getRoomList(roomId) {
+  if (!roomParticipants.has(roomId)) return [];
+  return Array.from(roomParticipants.get(roomId).values());
+}
 
 io.on("connection", (socket) => {
   console.log(`[Socket.io] new connection: ${socket.id}`);
 
   // ── Event: join-room ──────────────────────────────────────────────────────
-  //  Client sends: { roomId, userId }
-  //  Server action: put socket in the named room; if room already has one
-  //                 member, notify them that a second user arrived.
-  socket.on("join-room", ({ roomId, userId }) => {
+  //  Client sends: { roomId, userId, name, email }
+  //  name  – display name entered on the join page (shown on video tile)
+  //  email – stored in roster but not broadcast to other peers directly
+  //
+  //  Actions:
+  //  1. Join the Socket.io room for signaling isolation
+  //  2. Register participant in the in-memory roster
+  //  3. Emit "user-joined" to existing peers (includes joiner's name for label)
+  //  4. Broadcast "participant-list" to ALL sockets in the room
+  socket.on("join-room", ({ roomId, userId, name = "Guest", email = "" }) => {
     socket.join(roomId);
-    // Track which rooms this socket has joined so disconnect can notify the right room
+
+    // Track which rooms this socket joined (for disconnect cleanup)
     socket.data.joinedRooms = socket.data.joinedRooms || new Set();
     socket.data.joinedRooms.add(roomId);
-    console.log(`[Socket.io] ${userId} joined room ${roomId}`);
+    socket.data.participantName = name;
+    socket.data.participantEmail = email;
 
-    // Broadcast to everyone ELSE in this room (i.e. the first user, if present)
-    socket.to(roomId).emit("user-joined", { userId });
+    console.log(`[Socket.io] "${name}" (${socket.id}) joined room ${roomId}`);
+
+    // Register in roster
+    if (!roomParticipants.has(roomId)) roomParticipants.set(roomId, new Map());
+    roomParticipants.get(roomId).set(socket.id, { id: socket.id, name, email });
+
+    // Tell existing peers a new user arrived — include name for video label
+    socket.to(roomId).emit("user-joined", { userId, name });
+
+    // Broadcast updated full roster to everyone in the room (including joiner)
+    io.to(roomId).emit("participant-list", { participants: getRoomList(roomId) });
   });
 
   // ── Event: offer ──────────────────────────────────────────────────────────
@@ -118,28 +150,38 @@ io.on("connection", (socket) => {
   // ── Event: chat-message (Phase 3) ─────────────────────────────────────────
   //  Client sends: { roomId, message: { sender, text, timestamp } }
   //  Server action: forward to every other socket in that room.
-  //  Room isolation: socket.to(roomId).emit() only delivers to sockets that
-  //  joined this room via socket.join(roomId) — other rooms never see it.
   socket.on("chat-message", ({ roomId, message }) => {
     socket.to(roomId).emit("chat-message", message);
   });
 
   // ── Event: reaction (Phase 4) ─────────────────────────────────────────────
-  //  Client sends: { roomId, emoji }  (e.g. "👍")
+  //  Client sends: { roomId, emoji }  (e.g. "")
   //  Server action: forward the emoji to the other peer in the room.
   socket.on("reaction", ({ roomId, emoji }) => {
     socket.to(roomId).emit("reaction", { emoji });
   });
 
   // ── Event: disconnect ─────────────────────────────────────────────────────
-  //  Fires automatically when a browser tab closes or the user navigates away.
-  //  We tell every room this socket was in that this user left.
+  //  Fires when a browser tab closes or the user navigates away.
+  //  Cleans up participant roster and notifies remaining peers.
   socket.on("disconnect", () => {
-    console.log(`[Socket.io] disconnected: ${socket.id}`);
-    // Notify only the rooms this socket was in (not every socket globally)
+    console.log(`[Socket.io] disconnected: "${socket.data.participantName || "unknown"}" (${socket.id})`);
+
     const rooms = socket.data.joinedRooms || new Set();
     rooms.forEach((roomId) => {
+      // Remove from roster
+      if (roomParticipants.has(roomId)) {
+        roomParticipants.get(roomId).delete(socket.id);
+        if (roomParticipants.get(roomId).size === 0) {
+          roomParticipants.delete(roomId); // free memory for empty rooms
+        }
+      }
+
+      // Notify remaining peers that this socket left
       socket.to(roomId).emit("user-disconnected", { socketId: socket.id });
+
+      // Broadcast updated roster to remaining peers
+      io.to(roomId).emit("participant-list", { participants: getRoomList(roomId) });
     });
   });
 });
@@ -154,7 +196,7 @@ httpServer.listen(PORT, () => {
     const https = require("https");
     setInterval(() => {
       https.get(process.env.RENDER_EXTERNAL_URL, (res) => {
-        console.log(`[Keep-alive] ping → ${res.statusCode}`);
+        console.log(`[Keep-alive] ping -> ${res.statusCode}`);
       }).on("error", (e) => console.warn("[Keep-alive] ping failed:", e.message));
     }, 14 * 60 * 1000);
   }
