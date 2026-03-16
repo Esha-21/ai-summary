@@ -25,8 +25,8 @@ const Toggle = ({ checked, onChange }) => (
 const SectionHeader = ({ icon, title, description }) => (
   <div className="settings-section-header">
     <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-      <div style={{ width: 32, height: 32, borderRadius: 9, background: "rgba(99,102,241,0.15)", color: "#818CF8", display: "flex", alignItems: "center", justifyContent: "center" }}>
-        <Icon path={icon} size={15} />
+      <div style={{ width: 34, height: 34, borderRadius: 9, background: "#EFF6FF", color: "#2D8CFF", display: "flex", alignItems: "center", justifyContent: "center" }}>
+        <Icon path={icon} size={16} />
       </div>
       <div>
         <h2 style={{ fontFamily: "'Space Grotesk',sans-serif", fontWeight: 700, fontSize: "0.92rem", color: "var(--text-primary)" }}>{title}</h2>
@@ -94,7 +94,7 @@ const Settings = () => {
 
                 {/* Avatar preview */}
                 <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-                  <div style={{ width: 48, height: 48, borderRadius: 13, background: "linear-gradient(135deg,#6366F1,#22C55E)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: "1rem", color: "white" }}>
+                  <div style={{ width: 48, height: 48, borderRadius: "50%", background: "#2D8CFF", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: "1rem", color: "white" }}>
                     {name ? name.split(" ").map(w => w[0]).join("").slice(0,2).toUpperCase() : "?"}
                   </div>
                   <div>
