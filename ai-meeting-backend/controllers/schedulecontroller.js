@@ -135,7 +135,7 @@ const startMeeting = async (req, res) => {
         const meeting = await ScheduledMeeting.findByIdAndUpdate(
             req.params.id,
             { status: "ongoing" },
-            { new: true }
+            { returnDocument: "after" }
         );
         if (!meeting) return res.status(404).json({ message: "Meeting not found" });
         res.json(meeting);
@@ -151,7 +151,7 @@ const completeMeeting = async (req, res) => {
         const meeting = await ScheduledMeeting.findByIdAndUpdate(
             req.params.id,
             { status: "completed", ...(summaryMeetingId && { summaryMeetingId }) },
-            { new: true }
+            { returnDocument: "after" }
         );
         if (!meeting) return res.status(404).json({ message: "Meeting not found" });
         res.json(meeting);

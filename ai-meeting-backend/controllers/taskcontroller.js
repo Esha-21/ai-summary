@@ -20,7 +20,7 @@ const updateTaskStatus = async (req, res) => {
     const task = await Task.findByIdAndUpdate(
       req.params.id,
       { status: req.body.status },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     res.json(task);
