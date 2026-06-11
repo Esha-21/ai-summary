@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // services/emailService.js
-// Robust Dual-Provider Email Service (Nodemailer/Gmail SMTP + SendGrid HTTPS API)
+// Robust Triple-Provider Email Service (Gmail SMTP + SendGrid HTTPS + Resend HTTPS)
 // Designed for seamless local development and production failover on Render.
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -9,7 +9,7 @@ const sgMail = require("@sendgrid/mail");
 
 // ── Service Configuration & Verification ──────────────────────────────────────
 const CONFIG = {
-    provider: process.env.EMAIL_PROVIDER || "gmail", // "gmail" or "sendgrid"
+    provider: process.env.EMAIL_PROVIDER || "gmail", // "gmail", "sendgrid", or "resend"
     gmail: {
         host: process.env.EMAIL_SMTP_HOST || "smtp.gmail.com",
         port: parseInt(process.env.EMAIL_SMTP_PORT || "465", 10),
@@ -20,6 +20,10 @@ const CONFIG = {
     sendgrid: {
         apiKey: process.env.SENDGRID_API_KEY,
         fromEmail: process.env.SENDGRID_FROM_EMAIL || process.env.EMAIL_USER,
+    },
+    resend: {
+        apiKey: process.env.RESEND_API_KEY,
+        fromEmail: process.env.RESEND_FROM_EMAIL || "onboarding@resend.dev",
     }
 };
 
@@ -34,7 +38,6 @@ const initNodemailer = () => {
     }
 
     try {
-        // Build transporter configuration
         const transporterOpts = {
             host: CONFIG.gmail.host,
             port: CONFIG.gmail.port,
@@ -44,7 +47,6 @@ const initNodemailer = () => {
                 user: CONFIG.gmail.user,
                 pass: CONFIG.gmail.pass,
             },
-            // Reduce timeout thresholds to trigger faster failover / retries
             connectionTimeout: 5000, 
             greetingTimeout: 5000,
             socketTimeout: 8000,
@@ -52,17 +54,22 @@ const initNodemailer = () => {
 
         nodemailerTransporter = nodemailer.createTransport(transporterOpts);
 
-        // Verify the connection configuration asynchronously on startup (non-blocking)
+        // Verify configuration asynchronously on startup (non-blocking)
         nodemailerTransporter.verify((error) => {
             if (error) {
-                console.error("[Email][Gmail] Transporter verification failed on startup!");
-                console.error(`[Email][Gmail] Error Details: ${error.message}`);
-                console.error(
-                    "[Email][Gmail] 👉 Action Required: Verify your EMAIL_USER and EMAIL_PASS. " +
-                    "Ensure you are using a Google App Password (not your main account password) " +
-                    "and 2-Step Verification is enabled. " +
-                    "Note: Render Free Tier blocks outbound SMTP ports (25, 465, 587). This error is expected on Render Free Tier."
-                );
+                const isRenderBlocked = error.code === "ENETUNREACH" || error.code === "ETIMEDOUT" || error.code === "ECONNREFUSED";
+                if (isRenderBlocked) {
+                    console.warn("[Email][Gmail] Startup SMTP check failed — outbound SMTP is BLOCKED (expected on Render Free Tier).");
+                    console.warn("[Email][Gmail] ✅ This is NOT a problem. SendGrid/Resend will handle all email delivery via HTTPS.");
+                } else {
+                    console.error("[Email][Gmail] Transporter verification failed on startup!");
+                    console.error(`[Email][Gmail] Error Details: ${error.message}`);
+                    console.warn(
+                        "[Email][Gmail] 👉 Action Required: Verify your EMAIL_USER and EMAIL_PASS. " +
+                        "Ensure you are using a Google App Password (not your main account password) and 2-Step Verification is enabled. " +
+                        "Note: Render Free Tier blocks outbound SMTP ports (25, 465, 587). This error is expected on Render Free Tier."
+                    );
+                }
             } else {
                 console.log(`[Email][Gmail] Transporter successfully verified and ready for ${CONFIG.gmail.host}:${CONFIG.gmail.port}`);
             }
@@ -137,9 +144,6 @@ const buildInvitationEmail = (meeting) => {
             <h1 style="color:#ffffff;margin:0;font-size:26px;font-weight:700;letter-spacing:-0.3px;">
                You're Invited to a Meeting
              </h1>
-            <p style="color:rgba(255,255,255,0.8);margin:10px 0 0;font-size:15px;">
-              A new meeting has been scheduled for you
-            </p>
           </td>
         </tr>
         <!-- Greeting -->
@@ -148,7 +152,6 @@ const buildInvitationEmail = (meeting) => {
             <p style="margin:0;font-size:16px;color:#374151;line-height:1.6;">Dear Participant,</p>
             <p style="margin:12px 0 0;font-size:15px;color:#6b7280;line-height:1.7;">
               We are pleased to inform you that a meeting has been scheduled on the <strong>MeetAI</strong> platform.
-              Please find the details below and make sure to join on time.
             </p>
           </td>
         </tr>
@@ -201,13 +204,6 @@ const buildInvitationEmail = (meeting) => {
             </a>
           </td>
         </tr>
-        <!-- Footer -->
-        <tr>
-          <td style="background:#f8faff;padding:24px 40px;border-top:1px solid #e0e7ff;text-align:center;">
-            <p style="margin:0;font-size:14px;color:#374151;">Warm regards,<br><strong style="color:#2563eb;">The MeetAI Team</strong></p>
-            <p style="margin:12px 0 0;font-size:12px;color:#9ca3af;">This is an automated message from MeetAI. Please do not reply.</p>
-          </td>
-        </tr>
       </table>
     </td></tr>
   </table>
@@ -231,10 +227,8 @@ const buildReminderEmail = (meeting) => {
         <!-- Header -->
         <tr>
           <td style="background:linear-gradient(135deg,#dc2626,#ea580c);padding:40px 40px 32px;text-align:center;">
-            <div style="display:inline-block;background:rgba(255,255,255,0.15);border-radius:12px;padding:10px 20px;margin-bottom:16px;">
-              <span style="color:#ffffff;font-size:22px;font-weight:800;letter-spacing:-0.5px;">Meet<span style="color:#fde68a;">AI</span></span>
-            </div>
-            <h1 style="color:#ffffff;margin:0;font-size:26px;font-weight:700;letter-spacing:-0.3px;">
+            <span style="color:#ffffff;font-size:22px;font-weight:800;">MeetAI</span>
+            <h1 style="color:#ffffff;margin:10px 0 0;font-size:26px;font-weight:700;">
               ⏰ Meeting Starts in 10 Minutes!
             </h1>
           </td>
@@ -242,8 +236,8 @@ const buildReminderEmail = (meeting) => {
         <!-- Greeting -->
         <tr>
           <td style="padding:36px 40px 0;">
-            <p style="margin:0;font-size:16px;color:#374151;line-height:1.6;">Dear Participant,</p>
-            <p style="margin:12px 0 0;font-size:15px;color:#6b7280;line-height:1.7;">
+            <p style="margin:0;font-size:16px;color:#374151;">Dear Participant,</p>
+            <p style="margin:12px 0 0;font-size:15px;color:#6b7280;">
               This is a friendly reminder that your meeting on <strong>MeetAI</strong> is starting in <strong>10 minutes</strong>.
             </p>
           </td>
@@ -282,15 +276,9 @@ const buildReminderEmail = (meeting) => {
         <tr>
           <td style="padding:0 40px 32px;text-align:center;">
             <a href="${joinLink}"
-               style="display:inline-block;background:linear-gradient(135deg,#dc2626,#ea580c);color:#ffffff;text-decoration:none;padding:16px 40px;border-radius:10px;font-size:16px;font-weight:700;letter-spacing:0.3px;box-shadow:0 4px 14px rgba(220,38,38,0.35);">
+               style="display:inline-block;background:linear-gradient(135deg,#dc2626,#ea580c);color:#ffffff;text-decoration:none;padding:16px 40px;border-radius:10px;font-size:16px;font-weight:700;box-shadow:0 4px 14px rgba(220,38,38,0.35);">
               Join Meeting Now →
             </a>
-          </td>
-        </tr>
-        <!-- Footer -->
-        <tr>
-          <td style="background:#f8faff;padding:24px 40px;border-top:1px solid #e0e7ff;text-align:center;">
-            <p style="margin:0;font-size:14px;color:#374151;">Warm regards,<br><strong style="color:#dc2626;">The MeetAI Team</strong></p>
           </td>
         </tr>
       </table>
@@ -302,22 +290,11 @@ const buildReminderEmail = (meeting) => {
 
 // ── Core Engine: Send with Retry & Failover ───────────────────────────────────
 
-/**
- * Delays execution for a set duration.
- */
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/**
- * Attempts to send an email using Gmail SMTP via Nodemailer.
- */
 const sendWithGmail = async (mailOptions) => {
-    if (!nodemailerTransporter) {
-        // Lazily attempt to initialize in case env variables were loaded late
-        initNodemailer();
-    }
-    if (!nodemailerTransporter) {
-        throw new Error("Gmail SMTP transporter is unconfigured or disabled.");
-    }
+    if (!nodemailerTransporter) initNodemailer();
+    if (!nodemailerTransporter) throw new Error("Gmail SMTP transporter is unconfigured.");
 
     const payload = {
         from: `"MeetAI" <${CONFIG.gmail.user}>`,
@@ -326,20 +303,13 @@ const sendWithGmail = async (mailOptions) => {
         html: mailOptions.html,
     };
 
-    console.log(`[Email][Gmail] Attempting to send SMTP mail to ${payload.to}...`);
+    console.log(`[Email][Gmail] Attempting SMTP mail to ${payload.to}...`);
     return await nodemailerTransporter.sendMail(payload);
 };
 
-/**
- * Attempts to send an email using SendGrid HTTP API.
- */
 const sendWithSendGrid = async (mailOptions) => {
-    if (!isSendGridInitialized) {
-        initSendGrid();
-    }
-    if (!isSendGridInitialized) {
-        throw new Error("SendGrid client is unconfigured or disabled.");
-    }
+    if (!isSendGridInitialized) initSendGrid();
+    if (!isSendGridInitialized) throw new Error("SendGrid client is unconfigured.");
 
     const payload = {
         from: {
@@ -351,31 +321,66 @@ const sendWithSendGrid = async (mailOptions) => {
         html: mailOptions.html,
     };
 
-    console.log(`[Email][SendGrid] Attempting to send HTTPS API mail to ${Array.isArray(payload.to) ? payload.to.join(", ") : payload.to}...`);
+    console.log(`[Email][SendGrid] Attempting HTTPS API mail to ${Array.isArray(payload.to) ? payload.to.join(", ") : payload.to}...`);
     return await sgMail.send(payload);
 };
 
+const sendWithResend = async (mailOptions) => {
+    if (!CONFIG.resend.apiKey) throw new Error("Resend API key is unconfigured.");
+
+    const payload = {
+        from: `MeetAI <${CONFIG.resend.fromEmail}>`,
+        to: mailOptions.to,
+        subject: mailOptions.subject,
+        html: mailOptions.html,
+    };
+
+    console.log(`[Email][Resend] Attempting HTTPS API mail to ${Array.isArray(payload.to) ? payload.to.join(", ") : payload.to}...`);
+
+    // Using modern, native node fetch API (highly standard in Node 18+)
+    const response = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+            "Authorization": `Bearer ${CONFIG.resend.apiKey}`,
+            "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+    });
+
+    if (!response.ok) {
+        const errDetails = await response.json().catch(() => ({}));
+        throw new Error(errDetails.message || `Resend HTTP error ${response.status}`);
+    }
+
+    return await response.json();
+};
+
 /**
- * Sends an email with integrated retries (exponential backoff) and failover logic.
- * If the primary provider fails, it will attempt a hot-failover to the secondary provider (if configured).
+ * Dispatch engine with multi-provider fallbacks and retries
  */
 const dispatchEmail = async (mailOptions, maxRetries = 3) => {
     const primaryProvider = CONFIG.provider.toLowerCase();
-    const secondaryProvider = primaryProvider === "gmail" ? "sendgrid" : "gmail";
-
-    // Build the provider pipeline
-    const pipeline = [
-        { name: primaryProvider, method: primaryProvider === "gmail" ? sendWithGmail : sendWithSendGrid },
-        { name: secondaryProvider, method: secondaryProvider === "gmail" ? sendWithGmail : sendWithSendGrid }
+    
+    // Ordered pipeline of providers to attempt. Primary is always tried first.
+    const allProviders = [
+        { name: "gmail", method: sendWithGmail, active: !!(CONFIG.gmail.user && CONFIG.gmail.pass) },
+        { name: "sendgrid", method: sendWithSendGrid, active: !!CONFIG.sendgrid.apiKey },
+        { name: "resend", method: sendWithResend, active: !!CONFIG.resend.apiKey }
     ];
+
+    // Sort pipeline to put primary first, keeping others active as fallbacks
+    const pipeline = [
+        ...allProviders.filter(p => p.name === primaryProvider && p.active),
+        ...allProviders.filter(p => p.name !== primaryProvider && p.active)
+    ];
+
+    if (pipeline.length === 0) {
+        throw new Error("No active email providers are configured. Set EMAIL_USER/EMAIL_PASS, SENDGRID_API_KEY, or RESEND_API_KEY.");
+    }
 
     let lastError = null;
 
     for (const provider of pipeline) {
-        // Only run secondary provider if credentials exist
-        if (provider.name === "gmail" && (!CONFIG.gmail.user || !CONFIG.gmail.pass)) continue;
-        if (provider.name === "sendgrid" && !CONFIG.sendgrid.apiKey) continue;
-
         console.log(`[Email][Dispatch] Activating pipeline provider: [${provider.name.toUpperCase()}]`);
 
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
@@ -387,14 +392,18 @@ const dispatchEmail = async (mailOptions, maxRetries = 3) => {
                 lastError = err;
                 console.error(`[Email][Dispatch] Attempt ${attempt}/${maxRetries} failed using [${provider.name.toUpperCase()}]. Error: ${err.message}`);
                 
-                // Inspect specific errors (Render blocks port 587/465, generating ECONNREFUSED/ETIMEDOUT)
-                if (err.code === "ECONNREFUSED" || err.code === "ETIMEDOUT" || err.message.includes("timeout")) {
+                // Print troubleshooting tips for known problems
+                if (err.code === "ECONNREFUSED" || err.code === "ETIMEDOUT" || err.code === "ENETUNREACH" || err.message.toLowerCase().includes("timeout")) {
                     console.warn(`[Email][Diagnostics] Connection timeout/refused. This strongly indicates outbound SMTP is BLOCKED on your server (highly common on Render Free Tier).`);
-                } else if (err.message.includes("Unauthorized") || err.message.includes("auth") || err.code === "EAUTH") {
-                    console.warn(`[Email][Diagnostics] Authentication failed. Ensure your App Password or SendGrid API key is correct.`);
+                    console.warn(`[Email][Diagnostics] ➡️  Fix: Set EMAIL_PROVIDER=sendgrid or EMAIL_PROVIDER=resend in your Render environment variables.`);
+                } else if (err.message.includes("Unauthorized") || err.message.includes("403") || err.message.includes("auth") || err.code === "EAUTH") {
+                    if (provider.name === "sendgrid") {
+                        console.warn(`[Email][Diagnostics] Authentication failed. Ensure your SendGrid API key is correct and SENDGRID_FROM_EMAIL matches a verified sender in your SendGrid account.`);
+                    } else {
+                        console.warn(`[Email][Diagnostics] Authentication failed. Ensure your App Password or SendGrid API key is correct.`);
+                    }
                 }
 
-                // If not last attempt, sleep with backoff
                 if (attempt < maxRetries) {
                     const backoffMs = attempt * 2000;
                     console.log(`[Email][Dispatch] Retrying in ${backoffMs}ms...`);
@@ -406,41 +415,27 @@ const dispatchEmail = async (mailOptions, maxRetries = 3) => {
         console.warn(`[Email][Dispatch] Provider [${provider.name.toUpperCase()}] exhausted all ${maxRetries} attempts. Triggering failover...`);
     }
 
-    // If both providers failed
-    console.error("[Email][Dispatch] CRITICAL: Both email provider pipelines failed to deliver the message.");
-    throw new Error(`Email delivery completely failed. Last Error: ${lastError ? lastError.message : "No provider configured"}`);
+    throw new Error(`Email delivery completely failed. Last Error: ${lastError ? lastError.message : "No available provider"}`);
 };
 
 // ── Exported API Methods ──────────────────────────────────────────────────────
 
 const sendInvitationEmail = async (meeting) => {
-    if (!meeting.invitedEmails || meeting.invitedEmails.length === 0) {
-        console.log("[Email] Skipped sending invitation: No invited recipients found.");
-        return;
-    }
-
-    const mailOptions = {
+    if (!meeting.invitedEmails || meeting.invitedEmails.length === 0) return;
+    return await dispatchEmail({
         to: meeting.invitedEmails,
         subject: `📅 Meeting Invitation: "${meeting.title}" — MeetAI`,
         html: buildInvitationEmail(meeting),
-    };
-
-    return await dispatchEmail(mailOptions);
+    });
 };
 
 const sendReminderEmail = async (meeting) => {
-    if (!meeting.invitedEmails || meeting.invitedEmails.length === 0) {
-        console.log("[Email] Skipped sending reminder: No invited recipients found.");
-        return;
-    }
-
-    const mailOptions = {
+    if (!meeting.invitedEmails || meeting.invitedEmails.length === 0) return;
+    return await dispatchEmail({
         to: meeting.invitedEmails,
         subject: `⏰ Reminder: "${meeting.title}" starts in 10 minutes — MeetAI`,
         html: buildReminderEmail(meeting),
-    };
-
-    return await dispatchEmail(mailOptions);
+    });
 };
 
 module.exports = { sendInvitationEmail, sendReminderEmail };
