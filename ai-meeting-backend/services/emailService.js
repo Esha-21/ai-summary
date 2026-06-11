@@ -335,8 +335,11 @@ const sendWithSendGrid = async (mailOptions) => {
                 console.error(`[Email][SendGrid] API Error [${i + 1}]: ${e.message} (field: ${e.field || "n/a"})`);
             });
         }
-        const statusCode = err.code || (err.response && err.response.statusCode);
-        throw new Error(statusCode === 401 || statusCode === 403 ? "Unauthorized" : err.message);
+        const statusCode = err.response && err.response.statusCode;
+        if (statusCode === 401) throw new Error("Unauthorized");
+        if (statusCode === 402) throw new Error("Maximum credits exceeded — SendGrid daily limit reached. Switch provider or wait for reset.");
+        if (statusCode === 403) throw new Error("Forbidden — SENDGRID_FROM_EMAIL is not a verified sender.");
+        throw new Error(err.message);
     }
 };
 
