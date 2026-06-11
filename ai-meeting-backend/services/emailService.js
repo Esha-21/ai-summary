@@ -91,7 +91,10 @@ const initSendGrid = () => {
     try {
         sgMail.setApiKey(CONFIG.sendgrid.apiKey);
         isSendGridInitialized = true;
-        console.log("[Email][SendGrid] SendGrid client initialized successfully.");
+        // Log a masked key preview so you can confirm Render injected the right value
+        const key = CONFIG.sendgrid.apiKey;
+        const preview = key.length > 10 ? `${key.slice(0, 6)}...${key.slice(-4)}` : "[too short]";
+        console.log(`[Email][SendGrid] Client initialized. API key preview: ${preview} | From: ${CONFIG.sendgrid.fromEmail || "(not set)"}`);
         return true;
     } catch (err) {
         console.error("[Email][SendGrid] Initialization error:", err.message);
@@ -322,7 +325,19 @@ const sendWithSendGrid = async (mailOptions) => {
     };
 
     console.log(`[Email][SendGrid] Attempting HTTPS API mail to ${Array.isArray(payload.to) ? payload.to.join(", ") : payload.to}...`);
-    return await sgMail.send(payload);
+    try {
+        return await sgMail.send(payload);
+    } catch (err) {
+        // Extract and log the full SendGrid error response for easier debugging
+        const sgErrors = err.response && err.response.body && err.response.body.errors;
+        if (sgErrors && sgErrors.length > 0) {
+            sgErrors.forEach((e, i) => {
+                console.error(`[Email][SendGrid] API Error [${i + 1}]: ${e.message} (field: ${e.field || "n/a"})`);
+            });
+        }
+        const statusCode = err.code || (err.response && err.response.statusCode);
+        throw new Error(statusCode === 401 || statusCode === 403 ? "Unauthorized" : err.message);
+    }
 };
 
 const sendWithResend = async (mailOptions) => {
