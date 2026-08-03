@@ -440,8 +440,10 @@ const dispatchEmail = async (mailOptions, maxRetries = 3) => {
 
 const sendInvitationEmail = async (meeting) => {
     if (!meeting.invitedEmails || meeting.invitedEmails.length === 0) return;
+    const validEmails = meeting.invitedEmails.filter(e => typeof e === "string" && e.trim().length > 0);
+    if (validEmails.length === 0) return;
     return await dispatchEmail({
-        to: meeting.invitedEmails,
+        to: validEmails,
         subject: `📅 Meeting Invitation: "${meeting.title}" — MeetAI`,
         html: buildInvitationEmail(meeting),
     });
@@ -449,8 +451,10 @@ const sendInvitationEmail = async (meeting) => {
 
 const sendReminderEmail = async (meeting) => {
     if (!meeting.invitedEmails || meeting.invitedEmails.length === 0) return;
+    const validEmails = meeting.invitedEmails.filter(e => typeof e === "string" && e.trim().length > 0);
+    if (validEmails.length === 0) return;
     return await dispatchEmail({
-        to: meeting.invitedEmails,
+        to: validEmails,
         subject: `⏰ Reminder: "${meeting.title}" starts in 10 minutes — MeetAI`,
         html: buildReminderEmail(meeting),
     });

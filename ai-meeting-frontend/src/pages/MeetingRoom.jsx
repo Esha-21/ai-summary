@@ -194,6 +194,13 @@ export default function MeetingRoom() {
             </div>
           )}
 
+          {/* Camera / Microphone permission blocked banner */}
+          {status === "error" && (
+            <div style={{ margin: "8px 12px 0", background: "rgba(239, 68, 68, 0.15)", color: "#EF4444", border: "1px solid rgba(239, 68, 68, 0.3)", padding: "10px 14px", borderRadius: "8px", fontSize: "0.85rem" }}>
+              🔒 <strong>Camera / Microphone Access Blocked:</strong> Please click the camera/lock icon in your browser address bar (top left), set Camera and Microphone to <strong>"Allow"</strong>, and refresh the page.
+            </div>
+          )}
+
           {/* ── Video grid ───────────────────────────────────────────────── */}
           <div className="video-grid">
             {/* Local video tile */}
@@ -256,7 +263,7 @@ export default function MeetingRoom() {
             <button
               className={`ctrl-btn${isMuted ? " ctrl-btn-danger" : ""}`}
               onClick={toggleMute}
-              disabled={status === "idle" || status === "error"}
+              disabled={status === "idle"}
               title={isMuted ? "Unmute microphone" : "Mute microphone"}
             >
               <SvgIcon d={isMuted ? ICONS.micOff : ICONS.mic} />
@@ -266,7 +273,7 @@ export default function MeetingRoom() {
             <button
               className={`ctrl-btn${!cameraOn ? " ctrl-btn-danger" : ""}`}
               onClick={toggleCamera}
-              disabled={status === "idle" || status === "error"}
+              disabled={status === "idle"}
               title={cameraOn ? "Turn off camera" : "Turn on camera"}
             >
               <SvgIcon d={cameraOn ? ICONS.camera : ICONS.cameraOff} />
@@ -276,7 +283,7 @@ export default function MeetingRoom() {
             <button
               className={`ctrl-btn${isSharing ? " ctrl-btn-active" : ""}`}
               onClick={toggleScreenShare}
-              disabled={status !== "connected"}
+              disabled={status === "idle" || status === "disconnected"}
               title={isSharing ? "Stop screen sharing" : "Share your screen"}
             >
               <SvgIcon d={ICONS.monitor} />
@@ -288,7 +295,7 @@ export default function MeetingRoom() {
             <button
               className="ctrl-btn ctrl-btn-end"
               onClick={handleEndMeeting}
-              disabled={status !== "connected" || isSummarizing}
+              disabled={status === "idle" || status === "error" || isSummarizing}
               title="End meeting and generate AI summary"
             >
               <SvgIcon d={ICONS.brain} />

@@ -10,19 +10,19 @@ const { sendReminderEmail } = require("./emailService");
 const sendReminders = async () => {
     try {
         const now = new Date();
-        const windowStart = new Date(now.getTime() + 9 * 60 * 1000);
         const windowEnd = new Date(now.getTime() + 11 * 60 * 1000);
 
+        // Find meetings that are scheduled, reminder not sent yet, and due within 11 minutes
         const meetings = await ScheduledMeeting.find({
             status: "scheduled",
             reminderSent: false,
-            scheduledAt: { $gte: windowStart, $lte: windowEnd },
+            scheduledAt: { $lte: windowEnd },
         });
 
         if (meetings.length === 0) return;
 
         for (const meeting of meetings) {
-            if (meeting.invitedEmails.length === 0) {
+            if (!meeting.invitedEmails || meeting.invitedEmails.length === 0) {
                 await ScheduledMeeting.findByIdAndUpdate(meeting._id, { reminderSent: true });
                 continue;
             }

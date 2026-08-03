@@ -139,10 +139,12 @@ export function useWebRTC(roomId, participantName = "You") {
     const createPeerConnection = useCallback(() => {
         const pc = new RTCPeerConnection(buildIceServers());
 
-        // Add all local tracks to the peer connection
-        localStream.current.getTracks().forEach((track) => {
-            pc.addTrack(track, localStream.current);
-        });
+        // Add all local tracks to the peer connection if present
+        if (localStream.current && localStream.current.getTracks) {
+            localStream.current.getTracks().forEach((track) => {
+                pc.addTrack(track, localStream.current);
+            });
+        }
 
         // Send ICE candidates to the other peer via signaling server
         pc.onicecandidate = (event) => {
@@ -183,16 +185,17 @@ export function useWebRTC(roomId, participantName = "You") {
         return pc;
     }, [roomId]);
 
-    // ── Phase 5: auto-start recording once connected ──────────────────────────
+    // ── Phase 5: auto-start recording when media is available ──────────────────
     useEffect(() => {
-        if (status === "connected" && !isRecording) {
+        const hasAudio = localStream.current && localStream.current.getAudioTracks().length > 0;
+        if (status !== "idle" && status !== "error" && hasAudio && !isRecording) {
             const timer = setTimeout(() => {
                 startRecording(localStream.current, remoteStream.current);
             }, 500);
             return () => clearTimeout(timer);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [status]);
+    }, [status, isRecording]);
 
     // ── Phase 6: meeting timer — counts up from 0 when connected ──────────────
     useEffect(() => {
@@ -220,336 +223,362 @@ export function useWebRTC(roomId, participantName = "You") {
 
         let cancelled = false;
 
-        async function init() {
-            setStatus("connecting");
-
-            // Request camera + microphone with mobile-adaptive constraints
+        // Request camera + microphone with progressive fallbacks
+        const initMedia = async () => {
             try {
-                const stream = await navigator.mediaDevices.getUserMedia(
-                    buildMediaConstraints()
-                );
+                let stream;
+                try {
+                    stream = await navigator.mediaDevices.getUserMedia(buildMediaConstraints());
+                } catch (constrErr) {
+                    console.warn("[WebRTC] Preferred constraints failed, trying basic audio+video:", constrErr);
+                    stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+                }
                 if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
                 localStream.current = stream;
+                setCameraOn(true);
+                setIsMuted(false);
 
                 if (localVideoRef.current) {
                     localVideoRef.current.srcObject = stream;
                 }
-
                 console.log("[WebRTC] camera + microphone access granted");
             } catch (err) {
-                console.error("[WebRTC] media access denied:", err);
-                setStatus("error");
+                console.warn("[WebRTC] full media access failed, trying audio-only fallback:", err);
+                try {
+                    const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+                    if (cancelled) { audioStream.getTracks().forEach((t) => t.stop()); return; }
+                    localStream.current = audioStream;
+                    setCameraOn(false);
+                    setIsMuted(false);
+                    console.log("[WebRTC] audio-only fallback granted");
+                } catch (audioErr) {
+                    console.error("[WebRTC] Real camera/microphone access denied or unavailable:", audioErr);
+                    localStream.current = new MediaStream();
+                    setCameraOn(false);
+                    setIsMuted(true);
+                    setStatus("error");
+                }
+            }
+        };
+
+        const mediaPromise = initMedia();
+
+        // Always initialize Socket.io so peer-to-peer signaling, chat, roster & screen sharing work
+        const socket = io(SOCKET_URL, { transports: ["websocket", "polling"] });
+        socketRef.current = socket;
+
+        socket.on("connect", () => {
+            console.log(`[Socket] connected as ${socket.id}`);
+
+            // Retrieve email from sessionStorage (stored during join flow)
+            let email = "";
+            try {
+                email = JSON.parse(sessionStorage.getItem("meetai_participant"))?.email || "";
+            } catch { /* ignore */ }
+
+            // Join the room with display name + email so server can build the roster
+            socket.emit("join-room", {
+                roomId,
+                userId: socket.id,
+                name: participantName,
+                email,
+            });
+            setStatus("waiting");
+        });
+
+        // Helper: flush queued ICE candidates after remoteDescription is set
+        const flushIceCandidates = async () => {
+            for (const c of iceCandidateQueue.current) {
+                try {
+                    await pcRef.current.addIceCandidate(new RTCIceCandidate(c));
+                } catch (err) {
+                    console.warn("[WebRTC] addIceCandidate (queued) error:", err);
+                }
+            }
+            iceCandidateQueue.current = [];
+        };
+
+        // ── user-joined: a new peer entered — we are the offerer ───────────────
+        // Phase 6: includes { userId, name } so we know who the peer is
+        socket.on("user-joined", async ({ name }) => {
+            console.log(`[Socket] peer joined — name: "${name}", creating offer`);
+            if (name) setPeerName(name);
+
+            await mediaPromise; // Ensure local tracks exist before creating WebRTC offer
+
+            iceCandidateQueue.current = [];
+            const pc = createPeerConnection();
+            pcRef.current = pc;
+
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            socket.emit("offer", { roomId, offer });
+            console.log("[WebRTC] offer sent");
+        });
+
+        // ── offer: we are the answerer ─────────────────────────────────────────
+        socket.on("offer", async ({ offer }) => {
+            console.log("[WebRTC] offer received — creating answer");
+
+            await mediaPromise; // Ensure local tracks exist before creating WebRTC answer
+
+            iceCandidateQueue.current = [];
+            const pc = createPeerConnection();
+            pcRef.current = pc;
+
+            await pc.setRemoteDescription(new RTCSessionDescription(offer));
+            await flushIceCandidates();
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            socket.emit("answer", { roomId, answer });
+            console.log("[WebRTC] answer sent");
+        });
+
+        socket.on("answer", async ({ answer }) => {
+            console.log("[WebRTC] answer received");
+            await pcRef.current.setRemoteDescription(
+                new RTCSessionDescription(answer)
+            );
+            await flushIceCandidates();
+        });
+
+        socket.on("ice-candidate", async ({ candidate }) => {
+            if (!candidate) return;
+            if (!pcRef.current || !pcRef.current.remoteDescription) {
+                iceCandidateQueue.current.push(candidate);
                 return;
             }
+            try {
+                await pcRef.current.addIceCandidate(new RTCIceCandidate(candidate));
+            } catch (err) {
+                console.warn("[WebRTC] addIceCandidate error:", err);
+            }
+        });
 
-            const socket = io(SOCKET_URL, { transports: ["websocket"] });
-            socketRef.current = socket;
+        socket.on("user-disconnected", () => {
+            console.log("[Socket] peer disconnected");
+            setStatus("disconnected");
+            setPeerName("Peer"); // reset name on disconnect
+            if (pcRef.current) {
+                pcRef.current.close();
+                pcRef.current = null;
+            }
+            if (remoteVideoRef.current) {
+                remoteVideoRef.current.srcObject = null;
+            }
+        });
 
-            socket.on("connect", () => {
-                console.log(`[Socket] connected as ${socket.id}`);
+        // ── Phase 6: participant-list — full roster from server ────────────────
+        // Sent on every join and disconnect so the panel stays in sync.
+        socket.on("participant-list", ({ participants: list }) => {
+            console.log("[Socket] participant-list:", list.map((p) => p.name).join(", "));
+            setParticipants(list);
+        });
 
-                // Retrieve email from sessionStorage (stored during join flow)
-                let email = "";
-                try {
-                    email = JSON.parse(sessionStorage.getItem("meetai_participant"))?.email || "";
-                } catch { /* ignore */ }
+        // ── Phase 3: chat ──────────────────────────────────────────────────────
+        socket.on("chat-message", ({ sender, text, timestamp }) => {
+            setMessages((prev) => [
+                ...prev,
+                { id: Date.now(), sender, text, timestamp, isLocal: false },
+            ]);
+        });
 
-                // Join the room with display name + email so server can build the roster
-                socket.emit("join-room", {
-                    roomId,
-                    userId: socket.id,
-                    name: participantName,
-                    email,
-                });
-                setStatus("waiting");
-            });
-
-            // Helper: flush queued ICE candidates after remoteDescription is set
-            const flushIceCandidates = async () => {
-                for (const c of iceCandidateQueue.current) {
-                    try {
-                        await pcRef.current.addIceCandidate(new RTCIceCandidate(c));
-                    } catch (err) {
-                        console.warn("[WebRTC] addIceCandidate (queued) error:", err);
-                    }
-                }
-                iceCandidateQueue.current = [];
-            };
-
-            // ── user-joined: a new peer entered — we are the offerer ───────────────
-            // Phase 6: includes { userId, name } so we know who the peer is
-            socket.on("user-joined", async ({ name }) => {
-                console.log(`[Socket] peer joined — name: "${name}", creating offer`);
-                if (name) setPeerName(name);
-
-                iceCandidateQueue.current = [];
-                const pc = createPeerConnection();
-                pcRef.current = pc;
-
-                const offer = await pc.createOffer();
-                await pc.setLocalDescription(offer);
-                socket.emit("offer", { roomId, offer });
-                console.log("[WebRTC] offer sent");
-            });
-
-            // ── offer: we are the answerer ─────────────────────────────────────────
-            socket.on("offer", async ({ offer }) => {
-                console.log("[WebRTC] offer received — creating answer");
-                iceCandidateQueue.current = [];
-                const pc = createPeerConnection();
-                pcRef.current = pc;
-
-                await pc.setRemoteDescription(new RTCSessionDescription(offer));
-                await flushIceCandidates();
-                const answer = await pc.createAnswer();
-                await pc.setLocalDescription(answer);
-                socket.emit("answer", { roomId, answer });
-                console.log("[WebRTC] answer sent");
-            });
-
-            socket.on("answer", async ({ answer }) => {
-                console.log("[WebRTC] answer received");
-                await pcRef.current.setRemoteDescription(
-                    new RTCSessionDescription(answer)
-                );
-                await flushIceCandidates();
-            });
-
-            socket.on("ice-candidate", async ({ candidate }) => {
-                if (!candidate) return;
-                if (!pcRef.current || !pcRef.current.remoteDescription) {
-                    iceCandidateQueue.current.push(candidate);
-                    return;
-                }
-                try {
-                    await pcRef.current.addIceCandidate(new RTCIceCandidate(candidate));
-                } catch (err) {
-                    console.warn("[WebRTC] addIceCandidate error:", err);
-                }
-            });
-
-            socket.on("user-disconnected", () => {
-                console.log("[Socket] peer disconnected");
-                setStatus("disconnected");
-                setPeerName("Peer"); // reset name on disconnect
-                if (pcRef.current) {
-                    pcRef.current.close();
-                    pcRef.current = null;
-                }
-                if (remoteVideoRef.current) {
-                    remoteVideoRef.current.srcObject = null;
-                }
-            });
-
-            // ── Phase 6: participant-list — full roster from server ────────────────
-            // Sent on every join and disconnect so the panel stays in sync.
-            socket.on("participant-list", ({ participants: list }) => {
-                console.log("[Socket] participant-list:", list.map((p) => p.name).join(", "));
-                setParticipants(list);
-            });
-
-            // ── Phase 3: chat ──────────────────────────────────────────────────────
-            socket.on("chat-message", ({ sender, text, timestamp }) => {
-                setMessages((prev) => [
-                    ...prev,
-                    { id: Date.now(), sender, text, timestamp, isLocal: false },
-                ]);
-            });
-
-            // ── Phase 4: reactions ─────────────────────────────────────────────────
-            socket.on("reaction", ({ emoji }) => {
-                addReaction(emoji);
-            });
-        }
-
-        init();
+        // ── Phase 4: reactions ─────────────────────────────────────────────────
+        socket.on("reaction", ({ emoji }) => {
+            addReaction(emoji);
+        });
 
         return () => {
-            cancelled = true;
-            localStream.current?.getTracks().forEach((t) => t.stop());
-            screenStream.current?.getTracks().forEach((t) => t.stop());
-            pcRef.current?.close();
-            socketRef.current?.disconnect();
-            if (timerRef.current) clearInterval(timerRef.current);
-        };
-    }, [roomId, createPeerConnection, addReaction, participantName]);
-
-    // ── Mute / Unmute ──────────────────────────────────────────────────────────
-    const toggleMute = useCallback(() => {
-        if (!localStream.current) return;
-        const audioTrack = localStream.current.getAudioTracks()[0];
-        if (audioTrack) {
-            audioTrack.enabled = !audioTrack.enabled;
-            setIsMuted(!audioTrack.enabled);
-        }
-    }, []);
-
-    // ── Phase 1: Camera On / Off ───────────────────────────────────────────────
-    const toggleCamera = useCallback(() => {
-        if (!localStream.current) return;
-        const videoTrack = localStream.current.getVideoTracks()[0];
-        if (videoTrack) {
-            videoTrack.enabled = !videoTrack.enabled;
-            setCameraOn(videoTrack.enabled);
-        }
-    }, []);
-
-    // ── Phase 2: Screen Share ──────────────────────────────────────────────────
-    const toggleScreenShare = useCallback(async () => {
-        if (!pcRef.current) return;
-
-        if (!isSharing) {
-            try {
-                const screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
-                screenStream.current = screen;
-                const screenTrack = screen.getVideoTracks()[0];
-
-                const sender = pcRef.current
-                    .getSenders()
-                    .find((s) => s.track?.kind === "video");
-                if (sender) await sender.replaceTrack(screenTrack);
-
-                if (localVideoRef.current) {
-                    const combined = new MediaStream([
-                        screenTrack,
-                        ...localStream.current.getAudioTracks(),
-                    ]);
-                    localVideoRef.current.srcObject = combined;
-                }
-
-                screenTrack.onended = () => stopSharing();
-
-                setIsSharing(true);
-                console.log("[WebRTC] screen sharing started");
-            } catch (err) {
-                console.warn("[WebRTC] screen share denied or cancelled:", err);
-            }
-        } else {
-            stopSharing();
-        }
-    }, [isSharing]);
-
-    const stopSharing = useCallback(() => {
-        const cameraTrack = localStream.current?.getVideoTracks()[0];
-        if (cameraTrack && pcRef.current) {
-            const sender = pcRef.current
-                .getSenders()
-                .find((s) => s.track?.kind === "video");
-            if (sender) sender.replaceTrack(cameraTrack);
-        }
-        if (localVideoRef.current) {
-            localVideoRef.current.srcObject = localStream.current;
-        }
-        screenStream.current?.getTracks().forEach((t) => t.stop());
-        screenStream.current = null;
-        setIsSharing(false);
-        console.log("[WebRTC] screen sharing stopped");
-    }, []);
-
-    // ── Phase 3: Chat ──────────────────────────────────────────────────────────
-    const sendMessage = useCallback((text) => {
-        if (!text.trim() || !socketRef.current) return;
-        const msg = {
-            sender: myName.current,
-            text: text.trim(),
-            timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        };
-        socketRef.current.emit("chat-message", { roomId, message: msg });
-        setMessages((prev) => [
-            ...prev,
-            { id: Date.now(), ...msg, isLocal: true },
-        ]);
-    }, [roomId]);
-
-    // ── Phase 4: Reactions ─────────────────────────────────────────────────────
-    const sendReaction = useCallback((emoji) => {
-        addReaction(emoji);
-        socketRef.current?.emit("reaction", { roomId, emoji });
-    }, [roomId, addReaction]);
-
-    // ── Phase 5: Leave (quick exit without summary) ────────────────────────────
-    const leaveRoom = useCallback(() => {
+        cancelled = true;
         localStream.current?.getTracks().forEach((t) => t.stop());
         screenStream.current?.getTracks().forEach((t) => t.stop());
         pcRef.current?.close();
         socketRef.current?.disconnect();
         if (timerRef.current) clearInterval(timerRef.current);
-        setStatus("idle");
-    }, []);
+    };
+}, [roomId, createPeerConnection, addReaction, participantName]);
 
-    // ── Phase 5: End Meeting (stop recording → upload → get meetingId) ─────────
-    //
-    //  Flow:
-    //   1. getDuration() → capture recording length before stopping
-    //   2. stopRecording() → MediaRecorder.stop() → returns Blob
-    //   3. leaveRoom() → tear down call (media + socket)
-    //   4. uploadRoomAudio() → POST /api/room/end → Whisper transcription + Groq summary
-    //   5. Returns meetingId so MeetingRoom navigates to the details page
-    //
-    const endMeeting = useCallback(async () => {
-        setSummaryError(null);
-        setIsSummarizing(true);
+// ── Mute / Unmute ──────────────────────────────────────────────────────────
+const toggleMute = useCallback(() => {
+    if (!localStream.current) return;
+    const audioTrack = localStream.current.getAudioTracks()[0];
+    if (audioTrack) {
+        audioTrack.enabled = !audioTrack.enabled;
+        setIsMuted(!audioTrack.enabled);
+    }
+}, []);
 
+// ── Phase 1: Camera On / Off ───────────────────────────────────────────────
+const toggleCamera = useCallback(() => {
+    if (!localStream.current) return;
+    const videoTrack = localStream.current.getVideoTracks()[0];
+    if (videoTrack) {
+        videoTrack.enabled = !videoTrack.enabled;
+        setCameraOn(videoTrack.enabled);
+    }
+}, []);
+
+// ── Phase 2: Screen Share ──────────────────────────────────────────────────
+const toggleScreenShare = useCallback(async () => {
+    if (!isSharing) {
         try {
-            const duration = getDuration();
-            const audioBlob = await stopRecording();
+            const screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
+            screenStream.current = screen;
+            const screenTrack = screen.getVideoTracks()[0];
 
-            if (!audioBlob || audioBlob.size === 0) {
-                throw new Error("Recording produced an empty audio file. Is your microphone working?");
+            if (pcRef.current) {
+                const sender = pcRef.current
+                    .getSenders()
+                    .find((s) => s.track?.kind === "video");
+                if (sender) {
+                    await sender.replaceTrack(screenTrack);
+                } else {
+                    pcRef.current.addTrack(screenTrack, screenStream.current);
+                }
             }
 
-            console.log(`[useWebRTC] endMeeting — blob: ${audioBlob.size} bytes, duration: ${duration}s`);
+            if (localVideoRef.current) {
+                const audioTracks = localStream.current && localStream.current.getAudioTracks ? localStream.current.getAudioTracks() : [];
+                const combined = new MediaStream([
+                    screenTrack,
+                    ...audioTracks,
+                ]);
+                localVideoRef.current.srcObject = combined;
+            }
 
-            leaveRoom();
+            screenTrack.onended = () => stopSharing();
 
-            const { meetingId } = await uploadRoomAudio(audioBlob, roomId, duration, 2);
-            console.log(`[useWebRTC] summary saved as meeting ${meetingId}`);
-
-            return meetingId;
+            setIsSharing(true);
+            console.log("[WebRTC] screen sharing started");
         } catch (err) {
-            console.error("[useWebRTC] endMeeting failed:", err);
-            setSummaryError(err.message || "Failed to generate meeting summary.");
-            setIsSummarizing(false);
-            throw err;
+            console.warn("[WebRTC] screen share denied or cancelled:", err);
         }
-    }, [roomId, getDuration, stopRecording, leaveRoom]);
+    } else {
+        stopSharing();
+    }
+}, [isSharing]);
 
-    // ── Public API ─────────────────────────────────────────────────────────────
-    return {
-        // Phase 1 – video
-        localVideoRef,
-        remoteVideoRef,
-        cameraOn,
-        toggleCamera,
+const stopSharing = useCallback(() => {
+    const cameraTrack = localStream.current?.getVideoTracks()[0];
+    if (cameraTrack && pcRef.current) {
+        const sender = pcRef.current
+            .getSenders()
+            .find((s) => s.track?.kind === "video");
+        if (sender) sender.replaceTrack(cameraTrack);
+    }
+    if (localVideoRef.current) {
+        localVideoRef.current.srcObject = localStream.current;
+    }
+    screenStream.current?.getTracks().forEach((t) => t.stop());
+    screenStream.current = null;
+    setIsSharing(false);
+    console.log("[WebRTC] screen sharing stopped");
+}, []);
 
-        // Phase 2 – screen share
-        isSharing,
-        toggleScreenShare,
-
-        // Phase 3 – chat
-        messages,
-        sendMessage,
-        myName,
-
-        // Phase 4 – reactions
-        reactions,
-        sendReaction,
-
-        // Phase 5 – meeting end
-        isRecording,
-        isSummarizing,
-        summaryError,
-        endMeeting,
-
-        // Phase 6 – participant names, roster, timer
-        peerName,
-        participants,
-        meetingTimer,
-
-        // Shared
-        status,
-        isMuted,
-        toggleMute,
-        leaveRoom,
+// ── Phase 3: Chat ──────────────────────────────────────────────────────────
+const sendMessage = useCallback((text) => {
+    if (!text.trim() || !socketRef.current) return;
+    const msg = {
+        sender: myName.current,
+        text: text.trim(),
+        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
+    socketRef.current.emit("chat-message", { roomId, message: msg });
+    setMessages((prev) => [
+        ...prev,
+        { id: Date.now(), ...msg, isLocal: true },
+    ]);
+}, [roomId]);
+
+// ── Phase 4: Reactions ─────────────────────────────────────────────────────
+const sendReaction = useCallback((emoji) => {
+    addReaction(emoji);
+    socketRef.current?.emit("reaction", { roomId, emoji });
+}, [roomId, addReaction]);
+
+// ── Phase 5: Leave (quick exit without summary) ────────────────────────────
+const leaveRoom = useCallback(() => {
+    localStream.current?.getTracks().forEach((t) => t.stop());
+    screenStream.current?.getTracks().forEach((t) => t.stop());
+    pcRef.current?.close();
+    socketRef.current?.disconnect();
+    if (timerRef.current) clearInterval(timerRef.current);
+    setStatus("idle");
+}, []);
+
+// ── Phase 5: End Meeting (stop recording → upload → get meetingId) ─────────
+//
+//  Flow:
+//   1. getDuration() → capture recording length before stopping
+//   2. stopRecording() → MediaRecorder.stop() → returns Blob
+//   3. leaveRoom() → tear down call (media + socket)
+//   4. uploadRoomAudio() → POST /api/room/end → Whisper transcription + Groq summary
+//   5. Returns meetingId so MeetingRoom navigates to the details page
+//
+const endMeeting = useCallback(async () => {
+    setSummaryError(null);
+    setIsSummarizing(true);
+
+    try {
+        const duration = getDuration();
+        const audioBlob = await stopRecording();
+
+        if (!audioBlob || audioBlob.size === 0) {
+            throw new Error("Recording produced an empty audio file. Is your microphone working?");
+        }
+
+        console.log(`[useWebRTC] endMeeting — blob: ${audioBlob.size} bytes, duration: ${duration}s`);
+
+        leaveRoom();
+
+        const { meetingId } = await uploadRoomAudio(audioBlob, roomId, duration, 2);
+        console.log(`[useWebRTC] summary saved as meeting ${meetingId}`);
+
+        return meetingId;
+    } catch (err) {
+        console.error("[useWebRTC] endMeeting failed:", err);
+        setSummaryError(err.message || "Failed to generate meeting summary.");
+        setIsSummarizing(false);
+        throw err;
+    }
+}, [roomId, getDuration, stopRecording, leaveRoom]);
+
+// ── Public API ─────────────────────────────────────────────────────────────
+return {
+    // Phase 1 – video
+    localVideoRef,
+    remoteVideoRef,
+    cameraOn,
+    toggleCamera,
+
+    // Phase 2 – screen share
+    isSharing,
+    toggleScreenShare,
+
+    // Phase 3 – chat
+    messages,
+    sendMessage,
+    myName,
+
+    // Phase 4 – reactions
+    reactions,
+    sendReaction,
+
+    // Phase 5 – meeting end
+    isRecording,
+    isSummarizing,
+    summaryError,
+    endMeeting,
+
+    // Phase 6 – participant names, roster, timer
+    peerName,
+    participants,
+    meetingTimer,
+
+    // Shared
+    status,
+    isMuted,
+    toggleMute,
+    leaveRoom,
+};
 }

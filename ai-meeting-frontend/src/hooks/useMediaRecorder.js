@@ -127,6 +127,9 @@ export function useMediaRecorder() {
                 reject(e.error);
             };
 
+            if (rec.state === "recording") {
+                try { rec.requestData(); } catch (err) { /* non-blocking */ }
+            }
             rec.stop();
         });
     }, []);
